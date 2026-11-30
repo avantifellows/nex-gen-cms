@@ -1,0 +1,33 @@
+<div id="add-problem-dialog"
+    class="fixed inset-0 bg-ink/40 flex justify-center items-center z-50 p-4">
+    <div class="card shadow-xl rounded-xl p-6 w-full max-w-xl max-h-[90vh] overflow-y-auto">
+
+        <h2 class="page-title mb-2">Add New Problem</h2>
+        <p class="text-sm text-ink-muted mb-6">How do you want to add problems to this chapter?</p>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+
+            <!-- Single: the same add screen as before -->
+            <button type="button" id="add-problem-single-btn"
+                class="card card-pad text-left hover:border-accent focus:outline-none focus:ring-2 focus:ring-accent"
+                hx-get="/chapter/add-problem?chapter_id={{.}}" hx-target="body" hx-push-url="true">
+                <span class="block font-semibold text-ink mb-1">Single Upload</span>
+                <span class="block text-sm text-ink-muted">Write one problem in the editor.</span>
+            </button>
+
+            <!-- Bulk: many problems from a PDF -->
+            <button type="button" id="add-problem-bulk-btn"
+                class="card card-pad text-left hover:border-accent focus:outline-none focus:ring-2 focus:ring-accent"
+                hx-get="/chapter/bulk-upload?chapter_id={{.}}" hx-target="body" hx-push-url="true">
+                <span class="block font-semibold text-ink mb-1">Bulk Upload</span>
+                <span class="block text-sm text-ink-muted">Add many problems at once from a PDF.</span>
+            </button>
+
+        </div>
+
+        <div class="flex justify-end pt-6 mt-6 border-t border-border">
+            <button type="button" id="add-problem-cancel-btn" class="btn-secondary"
+                onclick="document.getElementById('add-problem-dialog').remove()">Cancel</button>
+        </div>
+    </div>
+</div>

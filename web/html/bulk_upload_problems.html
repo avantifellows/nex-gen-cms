@@ -1,0 +1,12 @@
+{{ define "content" }}
+<div class="card card-pad w-full">
+    <h2 class="page-title mb-2">Bulk Upload Problems</h2>
+    <p class="text-sm text-ink-muted mb-6">Chapter {{.ChapterPtr.Code}}</p>
+
+    <p id="bulk-upload-placeholder" class="text-ink-muted mb-6">PDF upload is not available yet.</p>
+
+    <div class="flex justify-end pt-2">
+        <button type="button" class="btn-secondary" onclick="window.history.back()">Back</button>
+    </div>
+</div>
+{{ end }}

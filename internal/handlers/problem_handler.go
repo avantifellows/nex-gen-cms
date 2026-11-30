@@ -46,6 +46,8 @@ const inputTagsTemplate = "input_tags.html"
 const problemTestAssociationTemplate = "problem_test_association_modal.html"
 const moveProblemsTemplate = "move_problems_modal.html"
 const copyProblemModalTemplate = "copy_problem_modal.html"
+const addProblemDialogTemplate = "add_problem_dialog.html"
+const bulkUploadProblemsTemplate = "bulk_upload_problems.html"
 const duplicateProblemsModalTemplate = "duplicate_problems_modal.html"
 
 // confirmDuplicatesParam, when set to "true" on a save request, skips the similarity check and
@@ -383,6 +385,30 @@ func (h *ProblemsHandler) AddProblem(responseWriter http.ResponseWriter, request
 		"emptyStringSlice": utils.EmptyStringSlice,
 	}, baseTemplate, addProblemTemplate, problemTypeOptionsTemplate,
 		editorTemplate, problemAnswerNumericalTemplate, inputTagsTemplate)
+}
+
+// LoadAddProblemDialog serves the dialog that asks whether to add a single problem or bulk upload a PDF.
+func (h *ProblemsHandler) LoadAddProblemDialog(responseWriter http.ResponseWriter, request *http.Request) {
+	chapterIDStr := request.URL.Query().Get(QueryParamChapterID)
+	if _, err := strconv.ParseInt(chapterIDStr, 10, 16); err != nil {
+		http.Error(responseWriter, "Missing or invalid chapter ID", http.StatusBadRequest)
+		return
+	}
+
+	views.ExecuteTemplate(addProblemDialogTemplate, responseWriter, chapterIDStr, nil)
+}
+
+// BulkUploadProblems serves the screen for adding many problems to a chapter from a PDF.
+func (h *ProblemsHandler) BulkUploadProblems(responseWriter http.ResponseWriter, request *http.Request) {
+	chapterIDStr := request.URL.Query().Get(QueryParamChapterID)
+	selectedChapterPtr, code, err := handlerutils.GetChapterByID(chapterIDStr, h.chaptersService)
+	if err != nil {
+		http.Error(responseWriter, err.Error(), code)
+		return
+	}
+
+	views.ExecuteTemplates(responseWriter, dto.ProblemData{ChapterPtr: selectedChapterPtr}, nil,
+		baseTemplate, bulkUploadProblemsTemplate)
 }
 
 func (h *ProblemsHandler) AddTopicModal(responseWriter http.ResponseWriter, _ *http.Request) {

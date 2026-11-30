@@ -50,9 +50,13 @@ func TestChapterProblemsTabHasAddProblemButton(t *testing.T) {
 		t.Fatalf("execute: %v", err)
 	}
 
-	want := `hx-get="/chapter/add-problem?chapter_id=12"`
+	// the button opens the Single/Bulk dialog, which is added to the page without pushing a URL
+	want := `hx-get="/chapter/add-problem-dialog?chapter_id=12"`
 	if !strings.Contains(out.String(), want) {
 		t.Errorf("the Problems tab is missing the add button %q", want)
+	}
+	if strings.Contains(out.String(), `hx-get="/chapter/add-problem?chapter_id=12"`) {
+		t.Errorf("the add button should open the dialog first, not go straight to the add screen")
 	}
 }
 

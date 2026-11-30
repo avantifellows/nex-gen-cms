@@ -429,7 +429,7 @@ func TestChapterProblemsToolbarOrder(t *testing.T) {
 	html := out.String()
 
 	filterAt := strings.Index(html, `id="problems-topic-filter"`)
-	addAt := strings.Index(html, `/chapter/add-problem?chapter_id=12`)
+	addAt := strings.Index(html, `/chapter/add-problem-dialog?chapter_id=12`)
 	moveAt := strings.Index(html, `id="move-problems-btn"`)
 	if filterAt < 0 || addAt < 0 || moveAt < 0 {
 		t.Fatalf("the toolbar is missing a control: filter=%d add=%d move=%d", filterAt, addAt, moveAt)
