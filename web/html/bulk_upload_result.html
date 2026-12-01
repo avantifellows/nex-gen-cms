@@ -1,0 +1,7 @@
+{{ if .Error }}
+<p id="bulk-upload-error" role="alert" class="text-sm text-danger">{{ .Error }}</p>
+{{ else }}
+<p id="bulk-upload-accepted" class="text-sm text-ink">
+    Received {{ .FileName }} ({{ .Size }}). Scanning the PDF is not connected yet.
+</p>
+{{ end }}

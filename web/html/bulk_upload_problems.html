@@ -1,12 +1,31 @@
 {{ define "content" }}
 <div class="card card-pad w-full">
     <h2 class="page-title mb-2">Bulk Upload Problems</h2>
-    <p class="text-sm text-ink-muted mb-6">Chapter {{.ChapterPtr.Code}}</p>
+    <p class="text-sm text-ink-muted mb-6">Chapter {{ .ChapterPtr.Code }}</p>
 
-    <p id="bulk-upload-placeholder" class="text-ink-muted mb-6">PDF upload is not available yet.</p>
+    <!-- The PDF goes up as a multipart request and the server answers with an HTML fragment for the result box.
+         The curriculum, grade and subject picked at the top of the screen go along, as they do when saving one
+         problem. htmx does not swap 4xx answers by default, but those hold the error message to show. -->
+    <form id="bulk-upload-form" class="space-y-4" hx-post="/chapter/bulk-upload" hx-encoding="multipart/form-data"
+        hx-include="#curriculum-dropdown, #grade-dropdown, #subject-dropdown"
+        hx-target="#bulk-upload-result" hx-swap="innerHTML" hx-disabled-elt="#bulk-upload-btn"
+        hx-on::before-swap="if (event.detail.xhr.status >= 400 && event.detail.xhr.status < 500) { event.detail.shouldSwap = true; event.detail.isError = false; }">
 
-    <div class="flex justify-end pt-2">
-        <button type="button" class="btn-secondary" onclick="window.history.back()">Back</button>
-    </div>
+        <input type="hidden" name="chapter_id" value="{{ .ChapterPtr.ID }}">
+
+        <div>
+            <label class="form-label" for="bulk-upload-file">PDF of problems</label>
+            <input type="file" id="bulk-upload-file" name="pdf" accept="application/pdf,.pdf" required
+                class="form-input">
+            <p class="text-xs text-ink-muted mt-1">PDF only, up to {{ .MaxSizeMB }} MB.</p>
+        </div>
+
+        <div id="bulk-upload-result" aria-live="polite"></div>
+
+        <div class="flex justify-end gap-3 pt-2">
+            <button type="button" class="btn-secondary" onclick="window.history.back()">Back</button>
+            <button id="bulk-upload-btn" type="submit" class="btn-primary">Upload</button>
+        </div>
+    </form>
 </div>
 {{ end }}
