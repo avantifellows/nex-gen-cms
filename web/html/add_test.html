@@ -850,13 +850,17 @@
             // Remove the typed text
             textNode.textContent = '';
 
-            // if not digit then return
-            if (!value || !/^\d+$/.test(value)) return;
+            // marks are whole numbers or have 1-2 decimal places (e.g. 4, 1.5, 0.25); anything else is dropped
+            if (!value || !/^\d+(\.\d{1,2})?$/.test(value)) return;
+
+            // normalize to the canonical form (1.50 -> 1.5, 04 -> 4) so the chip text, duplicate check and
+            // total calculation all see the same value
+            value = String(Number(value));
 
             // Get all existing chips in the same editor
-            const existingMarks = Array.from(targetEditor.querySelectorAll('.chip')).map(chip => chip.textContent.trim());
-            // if duplicate then return
-            if (existingMarks.includes(value)) return;
+            const existingMarks = Array.from(targetEditor.querySelectorAll('.chip')).map(chip => Number(chip.textContent.trim()));
+            // if duplicate (numerically, so 1.0 equals 1) then return
+            if (existingMarks.includes(Number(value))) return;
 
             // Create chip element
             const chip = document.createElement('span');
