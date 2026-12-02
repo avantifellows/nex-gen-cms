@@ -48,31 +48,43 @@ func (p ResProblem) maxPosCents() int64 {
 }
 
 // ValidateMarks checks every +ve/-ve mark in the section and its problems, and that the section
-// total (sum of each problem's highest +ve mark) is a whole number: totals are integers, so a
-// fractional total is rejected rather than rounded.
+// total (sum of each problem's highest +ve mark; problems in a section can have different marks)
+// is a whole number: totals are integers, so a fractional total is rejected rather than rounded.
 func (s ResSection) ValidateMarks(where string) error {
 	where = fmt.Sprintf("%s section %q", where, s.Name)
 	if err := validateMarkingScheme(where, s.PosMarks, s.NegMarks); err != nil {
 		return err
 	}
 
-	problems := append([]ResProblem{}, s.Compulsory.Problems...)
-	if s.Optional != nil {
-		problems = append(problems, s.Optional.Problems...)
+	totalCents, err := validateProblemsMarks(where, s.Compulsory.Problems)
+	if err != nil {
+		return err
 	}
-
-	var totalCents int64
-	for _, problem := range problems {
-		problemWhere := fmt.Sprintf("%s problem %d", where, problem.ID)
-		if err := validateMarkingScheme(problemWhere, problem.PosMarks, problem.NegMarks); err != nil {
+	if s.Optional != nil {
+		optionalCents, err := validateProblemsMarks(where, s.Optional.Problems)
+		if err != nil {
 			return err
 		}
-		totalCents += problem.maxPosCents()
+		totalCents += optionalCents
 	}
 	if totalCents%100 != 0 {
 		return fmt.Errorf("%s: total marks %.2f is not a whole number", where, float64(totalCents)/100)
 	}
 	return nil
+}
+
+// validateProblemsMarks validates each problem's marks and returns the sum of their highest +ve
+// marks in hundredths.
+func validateProblemsMarks(where string, problems []ResProblem) (int64, error) {
+	var totalCents int64
+	for _, problem := range problems {
+		problemWhere := fmt.Sprintf("%s problem %d", where, problem.ID)
+		if err := validateMarkingScheme(problemWhere, problem.PosMarks, problem.NegMarks); err != nil {
+			return 0, err
+		}
+		totalCents += problem.maxPosCents()
+	}
+	return totalCents, nil
 }
 
 // ValidateMarks validates the subject's marking scheme and all its sections (see ResSection.ValidateMarks).
