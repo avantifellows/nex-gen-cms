@@ -38,7 +38,7 @@ test.describe('Homepage Load', () => {
         test(`${name} shows "${placeholder}" as its first option and no loading option once loaded`, async ({ page }) => {
             const dropdown = page.locator(`#${name}`);
 
-            await expect(dropdown.locator('option[data-loading]')).toHaveCount(0);
+            await expect(dropdown.locator('option', { hasText: 'Loading' })).toHaveCount(0);
             await expect(dropdown.locator('option').first()).toHaveText(placeholder);
             // nothing is selected by default
             await expect(dropdown).toHaveValue('');
@@ -123,6 +123,37 @@ test.describe('Placeholders', () => {
         await page.waitForTimeout(500);
 
         expect(chapterRequests).toEqual([]);
+    });
+});
+
+test.describe('Back navigation', () => {
+
+    // htmx restores the page from its history cache on Back and re-fires the dropdowns' hx-trigger="load".
+    // The options must be replaced, not appended to, otherwise they (and "Common") repeat on every Back.
+    test('header dropdowns do not get duplicate options after navigating away and pressing Back', async ({ page }) => {
+        for (const { urlPattern, content } of dropdowns) {
+            await mockDropdownApi(page, urlPattern, content);
+        }
+        await page.goto(HOME_PAGE_URL);
+
+        const optionTexts = async () => Promise.all(dropdowns.map(({ name }) =>
+            page.locator(`#${name} option`).allTextContents()));
+
+        await expect(page.locator('#grade-dropdown option')).toHaveCount(4);
+        const before = await optionTexts();
+
+        // htmx-driven navigation (pushes history) away from the page, then Back
+        await mockTabContentApi(page, /\/tests$/, 'Tests content loaded');
+        await page.click('#tests-tab');
+        await expect(page.locator('#content')).toHaveText('Tests content loaded');
+        await page.goBack();
+
+        await expect(page.locator('#chapters-tab')).toBeVisible();
+        // give the re-fired load requests and the onLoaded delay time to (wrongly) add duplicates
+        await page.waitForLoadState('networkidle');
+        await page.waitForTimeout(500);
+
+        expect(await optionTexts()).toEqual(before);
     });
 });
 
