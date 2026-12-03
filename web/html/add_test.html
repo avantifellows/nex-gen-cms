@@ -850,13 +850,17 @@
             // Remove the typed text
             textNode.textContent = '';
 
-            // if not digit then return
-            if (!value || !/^\d+$/.test(value)) return;
+            // marks are whole numbers or have 1-2 decimal places (e.g. 4, 1.5, 0.25); anything else is dropped
+            if (!value || !/^\d+(\.\d{1,2})?$/.test(value)) return;
+
+            // normalize to the canonical form (1.50 -> 1.5, 04 -> 4) so the chip text, duplicate check and
+            // total calculation all see the same value
+            value = String(Number(value));
 
             // Get all existing chips in the same editor
-            const existingMarks = Array.from(targetEditor.querySelectorAll('.chip')).map(chip => chip.textContent.trim());
-            // if duplicate then return
-            if (existingMarks.includes(value)) return;
+            const existingMarks = Array.from(targetEditor.querySelectorAll('.chip')).map(chip => Number(chip.textContent.trim()));
+            // if duplicate (numerically, so 1.0 equals 1) then return
+            if (existingMarks.includes(Number(value))) return;
 
             // Create chip element
             const chip = document.createElement('span');
@@ -935,17 +939,31 @@
     function updateTotalMarks() {
         const problemRows = document.querySelectorAll(problemRowsSelectors);
 
-        let totalMarks = 0;
+        // sum in hundredths so fractional marks add up exactly (0.1 + 0.2 must be 0.3, not 0.30000000000000004)
+        let totalCents = 0;
         problemRows.forEach(row => {
             const chipEditor = row.querySelector(chipEditorPosId);
-            const chips = chipEditor.querySelectorAll(".chip");
-            let maxMarks = 0;
-            chips.forEach(chip => {
-                maxMarks = Math.max(maxMarks, chip.textContent);
-            });
-            totalMarks += maxMarks;
+            totalCents += maxPosCents(getMarksArray(chipEditor.querySelectorAll(".chip")));
         });
-        document.getElementById("total-marks").textContent = totalMarks;
+
+        const totalLabel = document.getElementById("total-marks");
+        totalLabel.textContent = totalCents / 100;
+
+        // totals must be whole numbers, so flag a fractional one right away (save is blocked as well)
+        const isFractional = totalCents % 100 !== 0;
+        totalLabel.classList.toggle("text-danger", isFractional);
+        totalLabel.classList.toggle("font-semibold", isFractional);
+        totalLabel.title = isFractional ? "Total marks must be a whole number. Adjust the +ve marks." : "";
+    }
+
+    // marks are stored with at most 2 decimals, so hundredths are always whole numbers
+    function marksToCents(marks) {
+        return Math.round(marks * 100);
+    }
+
+    // highest +ve mark of a problem in hundredths (0 when it has none)
+    function maxPosCents(posMarks) {
+        return posMarks.length === 0 ? 0 : marksToCents(Math.max(...posMarks));
     }
 
     function readResponseOrThrow(res) {
@@ -1192,8 +1210,8 @@
         };
 
         let currentSection = null;
-        let subjectMarks = 0;
-        let currentSectionMarks = 0;
+        let subjectMarksCents = 0;
+        let currentSectionCents = 0;
 
         for (const row of rowsUnderSubject) {
             const posChips = row.querySelectorAll(`${chipEditorPosId} .chip`);
@@ -1204,10 +1222,9 @@
                 // it is section row
                 if (currentSection) {
                     // set total marks on previous section & add same in subject marks
-                    currentSection.marks = currentSectionMarks;
-                    subjectMarks += currentSectionMarks;
+                    subjectMarksCents += setSectionMarks(currentSection, currentSectionCents);
                     // reset current section marks variable
-                    currentSectionMarks = 0;
+                    currentSectionCents = 0;
                 }
 
                 const input = row.querySelector("input[name='section-name']");
@@ -1247,19 +1264,29 @@
                 currentSection.compulsory.problems.push(problem);
 
                 // find maximum marks for this problem and add it into current section marks' total
-                const maxMarks = Math.max(...posMarks);
-                currentSectionMarks += maxMarks;
+                currentSectionCents += maxPosCents(posMarks);
             }
         }
 
         if (currentSection) {
             // set total marks on last section and add same in subject marks also
-            currentSection.marks = currentSectionMarks;
-            subjectMarks += currentSectionMarks;
+            subjectMarksCents += setSectionMarks(currentSection, currentSectionCents);
         }
-        subject.marks = subjectMarks;
+        subject.marks = subjectMarksCents / 100;
 
         return subject;
+    }
+
+    // Sets the section's total marks and returns it in hundredths. Totals must be whole numbers, so a
+    // fractional section total blocks the save (the server rejects it too) instead of being rounded.
+    function setSectionMarks(section, sectionCents) {
+        if (sectionCents % 100 !== 0) {
+            alert(`Total marks of section "${section.name}" is ${sectionCents / 100}, which is not a whole number. ` +
+                "Adjust the +ve marks of its problems so they add up to a whole number.");
+            throw new Error("Fractional section total");
+        }
+        section.marks = sectionCents / 100;
+        return sectionCents;
     }
 
     function getRowsUnderSubject(subjectRow) {
@@ -1276,7 +1303,7 @@
     function getMarksArray(chips) {
         const marks = [];
         chips.forEach(chip => {
-            marks.push(parseInt(chip.textContent.trim()));
+            marks.push(Number(chip.textContent.trim()));
         });
         return marks;
     }
