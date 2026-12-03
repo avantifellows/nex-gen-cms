@@ -11,8 +11,9 @@ var chipRe = regexp.MustCompile(`<span class="chip">([^<]*)</span>`)
 
 func chipValues(t *testing.T, html string) []string {
 	t.Helper()
-	var out []string
-	for _, m := range chipRe.FindAllStringSubmatch(html, -1) {
+	matches := chipRe.FindAllStringSubmatch(html, -1)
+	out := make([]string, 0, len(matches))
+	for _, m := range matches {
 		out = append(out, m[1])
 	}
 	return out
