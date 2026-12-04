@@ -15,4 +15,6 @@ type AddTestDialogData struct {
 	Subtype          string                   `json:"subtype"`
 	CurriculumGrades []models.CurriculumGrade `json:"curriculum_grades"`
 	ExamID           int8                     `json:"exam_id"`
+	// The chapter the test's problems belong to, if any: a chapter test must stay within its curriculums and grade.
+	ChapterID int16 `json:"chapter_id"`
 }

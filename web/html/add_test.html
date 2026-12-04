@@ -1084,14 +1084,29 @@
             curriculumGradeKeys(saved.curriculumGrades) !== curriculumGradeKeys(current.curriculumGrades);
     }
 
+    // The one chapter all problem rows (data-chapter-id) belong to, or 0 when there is none or more than one.
+    function getSingleChapterId() {
+        const chapterIds = new Set();
+        document.querySelectorAll('#questions-table-body tr[data-chapter-id]').forEach(row => {
+            const parsed = parseInt(row.dataset.chapterId, 10);
+            if (!Number.isNaN(parsed) && parsed > 0) {
+                chapterIds.add(parsed);
+            }
+        });
+        return chapterIds.size === 1 ? Array.from(chapterIds)[0] : 0;
+    }
+
     // Values the Test Configuration dialog is opened with: what the page holds now, not what is stored.
+    // The test's chapter goes too, so a chapter test can be checked against it.
     function testConfigurationDialogVals() {
         const { current } = getTestConfigurationStore();
+        const chapterId = getSingleChapterId();
         return {
             mode: 'configuration',
             subtype: current.subtype,
             exam_id: current.examId,
-            curriculum_grades: JSON.stringify(current.curriculumGrades || [])
+            curriculum_grades: JSON.stringify(current.curriculumGrades || []),
+            ...(chapterId ? { chapter_id: chapterId } : {})
         };
     }
 
@@ -1215,16 +1230,9 @@
         // set it only when they all resolve to exactly one chapter — mirroring the backfill's
         // "single unambiguous chapter" rule.
         if (subtype === "chapter_test") {
-            const chapterIdSet = new Set();
-            document.querySelectorAll('#questions-table-body tr[data-chapter-id]')
-                .forEach(row => {
-                    const parsed = parseInt(row.dataset.chapterId, 10);
-                    if (!Number.isNaN(parsed) && parsed > 0) {
-                        chapterIdSet.add(parsed);
-                    }
-                });
-            if (chapterIdSet.size === 1) {
-                typeParams.chapter_id = Array.from(chapterIdSet)[0];
+            const chapterId = getSingleChapterId();
+            if (chapterId) {
+                typeParams.chapter_id = chapterId;
             }
         }
         // Only persist instructions when they differ from the test-rule default (omit to let the rule apply; avoids redundant storage).

@@ -17,16 +17,22 @@ async function mockOptions(page: Page, urlPattern: RegExp, values: number[]) {
   });
 }
 
-async function openDialog(page: Page, ruleBody: object = { TestRule: { config: {} }, jee_advanced_exam_id: 5 }) {
+async function openDialog(page: Page, ruleBody: object = { TestRule: { config: {} }, jee_advanced_exam_id: 5 },
+  extraQuery = '') {
   await page.request.post(`${BASE_URL}/dev-login`);
   await mockOptions(page, /\/api\/curriculums/, [1, 2, 3]);
   await mockOptions(page, /\/api\/grades/, [1, 2, 3, 4, 5]);
   await mockOptions(page, /\/api\/exams/, [1, 2]);
 
-  const ruleChecks = { count: 0 };
+  const ruleChecks = { count: 0, chapterChecks: 0, chapterStatus: 200, chapterBody: '' };
   await page.route(/\/tests\/validate-test/, async route => {
     ruleChecks.count++;
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(ruleBody) });
+  });
+
+  await page.route(/\/tests\/check-chapter-link/, async route => {
+    ruleChecks.chapterChecks++;
+    await route.fulfill({ status: ruleChecks.chapterStatus, contentType: 'text/plain', body: ruleChecks.chapterBody });
   });
 
   await page.goto(`${BASE_URL}/home`);
@@ -46,7 +52,7 @@ async function openDialog(page: Page, ruleBody: object = { TestRule: { config: {
       w.__applied = { configuration, ruleChange };
     };
     return w.htmx.ajax('GET', `/tests/add-test-dialog?${query}`, { target: '#cfg-host', swap: 'innerHTML' });
-  }, `mode=configuration&subtype=chapter_test&exam_id=1&curriculum_grades=${encodeURIComponent(SAVED_PAIRS)}`);
+  }, `mode=configuration&subtype=chapter_test&exam_id=1&curriculum_grades=${encodeURIComponent(SAVED_PAIRS)}${extraQuery}`);
 
   // wait until every select has picked its saved option
   const grades = page.locator("select[name='grade[]']");
@@ -170,4 +176,56 @@ test('duplicate curriculum-grade pairs are refused when Confirm is clicked', asy
   expect(message).toContain('Duplicate Curriculum');
   expect(await applied(page)).toBeNull();
   await expect(page.locator('#addTestModal')).toHaveCount(1);
+});
+
+test('a chapter test outside its chapter is refused with the reason, and goes through once it fits', async ({ page }) => {
+  const checks = await openDialog(page, undefined, '&chapter_id=7');
+  checks.chapterStatus = 422;
+  checks.chapterBody = 'This chapter test belongs to chapter 12C32, which is linked to JEE Mains, NEET for Grade 4. Not allowed: CUET - Grade 3.';
+
+  await page.locator("select[name='grade[]']").nth(0).selectOption('5');
+  await confirm(page).click();
+
+  await expect(page.locator('#configuration-chapter-status')).toContainText('linked to JEE Mains, NEET for Grade 4');
+  expect(checks.chapterChecks).toBe(1);
+  expect(await applied(page)).toBeNull();
+  await expect(page.locator('#addTestModal')).toHaveCount(1);
+  await expect(confirm(page)).toBeEnabled();
+
+  // the message belongs to the choice that was checked, so changing anything clears it
+  checks.chapterStatus = 200;
+  checks.chapterBody = '';
+  await page.locator("select[name='grade[]']").nth(0).selectOption('3');
+  await expect(page.locator('#configuration-chapter-status')).toBeEmpty();
+
+  await page.locator("select[name='grade[]']").nth(0).selectOption('5');
+  await confirm(page).click();
+  expect(checks.chapterChecks).toBe(2);
+  expect((await applied(page)).configuration.subtype).toBe('chapter_test');
+  await expect(page.locator('#addTestModal')).toHaveCount(0);
+});
+
+test('the chapter is not checked once the test type is no longer a chapter test', async ({ page }) => {
+  const checks = await openDialog(page, undefined, '&chapter_id=7');
+  checks.chapterStatus = 422;
+  checks.chapterBody = 'should never be shown';
+
+  const otherType = await page.locator('#modal-testType option').evaluateAll(
+    options => (options as HTMLOptionElement[]).map(o => o.value).find(v => v && v !== 'chapter_test'));
+  await page.selectOption('#modal-testType', otherType!);
+  await expect(confirm(page)).toBeEnabled();
+  await confirm(page).click();
+
+  expect(checks.chapterChecks).toBe(0);
+  await expect(page.locator('#addTestModal')).toHaveCount(0);
+});
+
+test('a test without a chapter is never checked against one', async ({ page }) => {
+  const checks = await openDialog(page);
+
+  await page.locator("select[name='grade[]']").nth(0).selectOption('5');
+  await confirm(page).click();
+
+  expect(checks.chapterChecks).toBe(0);
+  await expect(page.locator('#addTestModal')).toHaveCount(0);
 });

@@ -4,6 +4,7 @@
             {{ if eq .Mode "configuration" }}Test Configuration{{ else if eq .Mode "copy" }}Copy Test{{ else }}Create New Test{{ end }}
         </h2>
         <form id="addTestForm" class="flex flex-col flex-1 min-h-0">
+            {{ if .ChapterID }}<input type="hidden" name="chapter_id" value="{{ .ChapterID }}">{{ end }}
             <!-- Only the fields scroll, so the buttons below stay visible however long the content gets -->
             <div class="flex-1 overflow-y-auto">
             <div id="curriculum-grade-container" class="space-y-4 mb-6">
@@ -56,6 +57,8 @@
             {{ if eq .Mode "configuration" }}
             <!-- Outcome of checking the test's problems against the chosen exam/type rule -->
             <div id="configuration-rule-status" class="mb-6 text-sm" aria-live="polite"></div>
+            <!-- A chapter test must stay within its chapter's curriculums and grade -->
+            <div id="configuration-chapter-status" class="mb-6 text-sm text-danger" aria-live="polite"></div>
             {{ end }}
             </div>
 
@@ -90,6 +93,7 @@
     (function () {
         const form = document.getElementById('addTestForm');
         const statusEl = document.getElementById('configuration-rule-status');
+        const chapterStatusEl = document.getElementById('configuration-chapter-status');
         const confirmBtn = document.getElementById('configuration-confirm-btn');
         const testTypeSelect = document.getElementById('modal-testType');
         const examSelect = document.getElementById('modal-examType');
@@ -239,9 +243,31 @@
             refreshConfirm();
         }
 
-        confirmBtn.addEventListener('click', () => {
+        // A chapter test must stay within its chapter's curriculums and grade; the server decides, and says why not.
+        async function chapterLinkFits() {
+            if (testTypeSelect.value !== 'chapter_test' || !form.elements['chapter_id']) return true;
+            try {
+                const res = await fetch('/tests/check-chapter-link', {
+                    method: 'POST',
+                    body: new URLSearchParams(new FormData(form)),
+                    headers: { 'HX-Request': 'true' }
+                });
+                if (res.ok) return true;
+                chapterStatusEl.textContent = (await res.text()).trim() || 'This choice does not fit the chapter.';
+            } catch (err) {
+                chapterStatusEl.textContent = 'Could not check the chapter. Please try again.';
+            }
+            return false;
+        }
+
+        confirmBtn.addEventListener('click', async () => {
             const ruleChanged = ruleSelectionChanged();
             if (!validateSelectedOptions() || (ruleChanged && !ruleResult)) return;
+
+            confirmBtn.disabled = true;
+            const fits = await chapterLinkFits();
+            refreshConfirm();
+            if (!fits) return;
 
             const curriculumGrades = Array.from(rowsContainer.querySelectorAll('.curriculum-grade-row')).map(row => ({
                 curriculum_id: Number(row.querySelector("select[name='curriculum[]']").value),
@@ -262,6 +288,8 @@
             checkRule();
         });
         rowsContainer.addEventListener('change', refreshConfirm);
+        // The chapter message belongs to the choice that was checked, so any edit clears it.
+        form.addEventListener('change', () => chapterStatusEl.replaceChildren());
         // Adding or removing a row fires no change event, and a new row only gets values once its options load.
         new MutationObserver(() => refreshConfirm()).observe(rowsContainer, { childList: true });
         // The kebab-case name fires after htmx:afterRequest, once each select has picked its saved option.

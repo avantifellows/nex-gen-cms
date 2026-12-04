@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/avantifellows/nex-gen-cms/internal/constants"
+	"github.com/avantifellows/nex-gen-cms/internal/models"
 )
 
 // The dialog templates are found relative to the project root, which the handler tests are not run from.
@@ -204,4 +205,139 @@ func TestEditSaveSendsTheHeldConfiguration(t *testing.T) {
 			t.Errorf("buildTestJson should use %q", want)
 		}
 	}
+}
+
+// Chapter 12C32 in the review: linked to curriculums 1 and 2, in grade 4.
+func reviewChapter() *models.Chapter {
+	return &models.Chapter{
+		Code:        "12C32",
+		GradeID:     4,
+		Curriculums: []models.ChapterCurriculum{{CurriculumID: 1}, {CurriculumID: 2}},
+	}
+}
+
+func TestChapterLinkMisfits(t *testing.T) {
+	cases := []struct {
+		name  string
+		pairs []models.CurriculumGrade
+		want  []models.CurriculumGrade
+	}{
+		{"a linked curriculum in the chapter's grade fits", []models.CurriculumGrade{{CurriculumID: 2, GradeID: 4}}, nil},
+		{"every linked curriculum fits", []models.CurriculumGrade{{CurriculumID: 1, GradeID: 4}, {CurriculumID: 2, GradeID: 4}}, nil},
+		{"a curriculum the chapter is not linked to misfits",
+			[]models.CurriculumGrade{{CurriculumID: 3, GradeID: 4}}, []models.CurriculumGrade{{CurriculumID: 3, GradeID: 4}}},
+		{"another grade misfits",
+			[]models.CurriculumGrade{{CurriculumID: 1, GradeID: 3}}, []models.CurriculumGrade{{CurriculumID: 1, GradeID: 3}}},
+		{"only the pairs that misfit are returned",
+			[]models.CurriculumGrade{{CurriculumID: 1, GradeID: 4}, {CurriculumID: 3, GradeID: 3}},
+			[]models.CurriculumGrade{{CurriculumID: 3, GradeID: 3}}},
+		{"no pairs, nothing misfits", nil, nil},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := chapterLinkMisfits(reviewChapter(), tc.pairs)
+			if len(got) != len(tc.want) {
+				t.Fatalf("misfits = %v, want %v", got, tc.want)
+			}
+			for i := range got {
+				if got[i] != tc.want[i] {
+					t.Errorf("misfit %d = %v, want %v", i, got[i], tc.want[i])
+				}
+			}
+		})
+	}
+}
+
+// Nothing is restricted unless a chapter test has a chapter, so these answer without looking anything up.
+func TestCheckChapterLinkOnlyRestrictsChapterTestsWithAChapter(t *testing.T) {
+	cases := map[string]url.Values{
+		"a major test":               {"modal-testType": {"major_test"}, "chapter_id": {"7"}, "curriculum[]": {"3"}, "grade[]": {"3"}},
+		"a chapter test, no chapter": {"modal-testType": {"chapter_test"}, "curriculum[]": {"3"}, "grade[]": {"3"}},
+	}
+
+	for name, form := range cases {
+		t.Run(name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, "/tests/check-chapter-link", strings.NewReader(form.Encode()))
+			request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			recorder := httptest.NewRecorder()
+
+			(&TestsHandler{}).CheckChapterLink(recorder, request)
+
+			if recorder.Code != http.StatusOK || recorder.Body.Len() != 0 {
+				t.Errorf("expected an empty 200, got %d %q", recorder.Code, recorder.Body.String())
+			}
+		})
+	}
+}
+
+// An update is checked only when it is a chapter test with a chapter, so others save without any lookup.
+func TestUpdateChapterLinkMessageSkipsWhatIsNotRestricted(t *testing.T) {
+	chapterId := int16(7)
+	cases := map[string]*models.Test{
+		"a major test":               {Subtype: "major_test", TypeParams: models.ResTypeParams{ChapterID: &chapterId}},
+		"a chapter test, no chapter": {Subtype: chapterTestSubtype},
+	}
+
+	for name, test := range cases {
+		t.Run(name, func(t *testing.T) {
+			message, err := (&TestsHandler{}).updateChapterLinkMessage("1", 1, test)
+			if message != "" || err != nil {
+				t.Errorf("expected nothing to check, got %q, %v", message, err)
+			}
+		})
+	}
+}
+
+// The dialog carries the chapter in its form, so the check sees it with the pairs and the type.
+func TestConfigurationDialogCarriesTheChapter(t *testing.T) {
+	query := prefilledQuery("configuration")
+	query.Set("chapter_id", "7")
+	html := renderAddTestDialog(t, query)
+
+	for _, want := range []string{
+		`<input type="hidden" name="chapter_id" value="7">`,
+		`id="configuration-chapter-status"`,
+		`fetch('/tests/check-chapter-link'`,
+		`if (testTypeSelect.value !== 'chapter_test' || !form.elements['chapter_id']) return true;`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("the dialog is missing %q", want)
+		}
+	}
+}
+
+func TestDialogWithoutAChapterCarriesNone(t *testing.T) {
+	html := renderAddTestDialog(t, prefilledQuery("configuration"))
+
+	if strings.Contains(html, `name="chapter_id"`) {
+		t.Errorf("a dialog without a chapter should not carry chapter_id")
+	}
+}
+
+// The chapter goes to the dialog whatever the test's type is now, because the type can be changed in it.
+func TestEditScreenSendsTheChapterWhateverTheType(t *testing.T) {
+	html := readAddTestHTML(t)
+
+	for _, want := range []string{
+		"function getSingleChapterId()",
+		"const chapterId = getSingleChapterId();",
+		"...(chapterId ? { chapter_id: chapterId } : {})",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("add_test.html is missing %q", want)
+		}
+	}
+	if strings.Contains(html, "current.subtype === 'chapter_test' ? getSingleChapterId() : 0") {
+		t.Errorf("the chapter must not depend on the type the test has now")
+	}
+}
+
+func readAddTestHTML(t *testing.T) string {
+	t.Helper()
+	content, err := os.ReadFile("../../web/html/add_test.html")
+	if err != nil {
+		t.Fatalf("read add_test.html: %v", err)
+	}
+	return strings.ReplaceAll(string(content), "\r\n", "\n")
 }
