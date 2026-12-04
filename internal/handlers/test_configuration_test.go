@@ -273,9 +273,9 @@ func TestCheckChapterLinkOnlyRestrictsChapterTestsWithAChapter(t *testing.T) {
 
 // An update is checked only when it is a chapter test with a chapter, so others save without any lookup.
 func TestUpdateChapterLinkMessageSkipsWhatIsNotRestricted(t *testing.T) {
-	chapterId := int16(7)
+	chapterID := int16(7)
 	cases := map[string]*models.Test{
-		"a major test":               {Subtype: "major_test", TypeParams: models.ResTypeParams{ChapterID: &chapterId}},
+		"a major test":               {Subtype: "major_test", TypeParams: models.ResTypeParams{ChapterID: &chapterID}},
 		"a chapter test, no chapter": {Subtype: chapterTestSubtype},
 	}
 

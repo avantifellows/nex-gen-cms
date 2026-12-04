@@ -1141,7 +1141,7 @@ func (h *TestsHandler) AddTestModal(responseWriter http.ResponseWriter, request 
 
 		// Decode exam_id
 		examId, _ := utils.StringToIntType[int8](examIdStr)
-		chapterId, _ := utils.StringToIntType[int16](query.Get(QueryParamChapterID))
+		chapterID, _ := utils.StringToIntType[int16](query.Get(QueryParamChapterID))
 
 		// Decode curriculum_grades JSON string
 		var curriculumGrades []models.CurriculumGrade
@@ -1160,7 +1160,7 @@ func (h *TestsHandler) AddTestModal(responseWriter http.ResponseWriter, request 
 			Subtype:          subtype,
 			CurriculumGrades: curriculumGrades,
 			ExamID:           examId,
-			ChapterID:        chapterId,
+			ChapterID:        chapterID,
 		}
 
 	} else {
@@ -1643,8 +1643,8 @@ func chapterLinkMisfits(chapter *models.Chapter, pairs []models.CurriculumGrade)
 }
 
 // chapterLinkMessage explains why the pairs don't fit the chapter, or returns "" when they do.
-func (h *TestsHandler) chapterLinkMessage(chapterId int16, pairs []models.CurriculumGrade) (string, error) {
-	chapterPtr, _, err := handlerutils.GetChapterByID(strconv.Itoa(int(chapterId)), h.chaptersService)
+func (h *TestsHandler) chapterLinkMessage(chapterID int16, pairs []models.CurriculumGrade) (string, error) {
+	chapterPtr, _, err := handlerutils.GetChapterByID(strconv.Itoa(int(chapterID)), h.chaptersService)
 	if err != nil {
 		return "", err
 	}
@@ -1696,20 +1696,20 @@ func (h *TestsHandler) CheckChapterLink(responseWriter http.ResponseWriter, requ
 		http.Error(responseWriter, "Invalid form", http.StatusBadRequest)
 		return
 	}
-	chapterId, _ := utils.StringToIntType[int16](request.FormValue(QueryParamChapterID))
-	if request.FormValue("modal-testType") != chapterTestSubtype || chapterId == 0 {
+	chapterID, _ := utils.StringToIntType[int16](request.FormValue(QueryParamChapterID))
+	if request.FormValue("modal-testType") != chapterTestSubtype || chapterID == 0 {
 		return
 	}
 
-	curriculumIds, gradeIds := request.Form["curriculum[]"], request.Form["grade[]"]
+	curriculumIDs, gradeIDs := request.Form["curriculum[]"], request.Form["grade[]"]
 	var pairs []models.CurriculumGrade
-	for i := 0; i < len(curriculumIds) && i < len(gradeIds); i++ {
-		curriculumId, _ := utils.StringToIntType[int16](curriculumIds[i])
-		gradeId, _ := utils.StringToIntType[int8](gradeIds[i])
-		pairs = append(pairs, models.CurriculumGrade{CurriculumID: curriculumId, GradeID: gradeId})
+	for i := 0; i < len(curriculumIDs) && i < len(gradeIDs); i++ {
+		curriculumID, _ := utils.StringToIntType[int16](curriculumIDs[i])
+		gradeID, _ := utils.StringToIntType[int8](gradeIDs[i])
+		pairs = append(pairs, models.CurriculumGrade{CurriculumID: curriculumID, GradeID: gradeID})
 	}
 
-	message, err := h.chapterLinkMessage(chapterId, pairs)
+	message, err := h.chapterLinkMessage(chapterID, pairs)
 	if err != nil {
 		http.Error(responseWriter, fmt.Sprintf("Error checking the chapter: %v", err), http.StatusInternalServerError)
 		return
@@ -1721,15 +1721,15 @@ func (h *TestsHandler) CheckChapterLink(responseWriter http.ResponseWriter, requ
 
 // updateChapterLinkMessage checks an update of a chapter test against its chapter, or returns "" when nothing
 // needs checking. It looks at the pairs only when they are sent, or when the test is becoming a chapter test.
-func (h *TestsHandler) updateChapterLinkMessage(testIdStr string, testId int, incoming *models.Test) (string, error) {
+func (h *TestsHandler) updateChapterLinkMessage(testIDStr string, testID int, incoming *models.Test) (string, error) {
 	if incoming.Subtype != chapterTestSubtype || incoming.TypeParams.ChapterID == nil {
 		return "", nil
 	}
 
 	pairs := incoming.CurriculumGrades
 	if len(pairs) == 0 {
-		existing, err := h.testsService.GetObject(testIdStr,
-			func(test *models.Test) bool { return test.ID == testId }, testsKey, resourcesEndPoint, false)
+		existing, err := h.testsService.GetObject(testIDStr,
+			func(test *models.Test) bool { return test.ID == testID }, testsKey, resourcesEndPoint, false)
 		if err != nil {
 			return "", err
 		}
