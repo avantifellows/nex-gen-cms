@@ -200,9 +200,10 @@ test('a chapter test outside its chapter is refused with the reason, and goes th
 
   await page.locator("select[name='grade[]']").nth(0).selectOption('5');
   await confirm(page).click();
+  // the choice is applied only after the check's response arrives, so wait for the dialog to close first
+  await expect(page.locator('#addTestModal')).toHaveCount(0);
   expect(checks.chapterChecks).toBe(2);
   expect((await applied(page)).configuration.subtype).toBe('chapter_test');
-  await expect(page.locator('#addTestModal')).toHaveCount(0);
 });
 
 test('the chapter is not checked once the test type is no longer a chapter test', async ({ page }) => {
