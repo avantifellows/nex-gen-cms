@@ -15,9 +15,21 @@
 <script>
     var chipClass = ".chip";
 
+    // ids whose add request is in flight. The left "+" row is removed only once the server responds, so
+    // without this a second click in that window would add the same problem twice.
+    // (kept on window: this script re-runs on every list reload, which would reset a plain var)
+    window.pendingAddIds = window.pendingAddIds || new Set();
+    var pendingAddIds = window.pendingAddIds;
+
     function addQuestionToTest(btn) {
         return new Promise((resolve) => {
             const dataset = btn.dataset;
+
+            // Never add a problem that is already in the test or already being added
+            if (pendingAddIds.has(dataset.id) || document.getElementById("problem-" + dataset.id)) {
+                resolve();
+                return;
+            }
             // unary operator + is used to convert string to number
             // Use parent subject id, because we want to show biology as section for zoology & botany
             const subjectId = +(dataset.subjectParent || dataset.subject);
@@ -52,10 +64,12 @@
                 ? buildInstructionsLangMap(subjectRule)
                 : {};
 
+            pendingAddIds.add(dataset.id);
             // Hook a one-time global listener that just closes over this specific button's data
             const handler = createAfterRequestHandler(difficulty, insertAfterId, questionsTableBody, resolve, newSubjectInstructions);
             document.body.addEventListener("htmx:afterRequest", handler);
 
+            const release = () => pendingAddIds.delete(dataset.id);
             htmx.ajax("POST", "/add-question-to-test", {
                 target: btn.closest("tr"),
                 swap: "delete",
@@ -70,7 +84,7 @@
                     "test-id": testId,
                     "exam-id": String(examId)
                 }
-            });
+            }).then(release, release);
         });
     }
 
