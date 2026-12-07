@@ -64,11 +64,20 @@
                 : {};
 
             window.pendingAddIds.add(dataset.id);
+            // Show that the add is in progress. The row is removed when the server responds, so until then
+            // the button would look clickable but do nothing.
+            btn.disabled = true;
+            btn.classList.add("opacity-50", "cursor-not-allowed");
             // Hook a one-time global listener that just closes over this specific button's data
             const handler = createAfterRequestHandler(difficulty, insertAfterId, questionsTableBody, resolve, newSubjectInstructions);
             document.body.addEventListener("htmx:afterRequest", handler);
 
-            const release = () => window.pendingAddIds.delete(dataset.id);
+            // a failed add leaves the row in place, so the button must work again for a retry
+            const release = () => {
+                window.pendingAddIds.delete(dataset.id);
+                btn.disabled = false;
+                btn.classList.remove("opacity-50", "cursor-not-allowed");
+            };
             htmx.ajax("POST", "/add-question-to-test", {
                 target: btn.closest("tr"),
                 swap: "delete",
