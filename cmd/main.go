@@ -167,6 +167,7 @@ func setup(configLoader ConfigLoader, muxHandler MuxHandler, appComponentPtr *di
 	muxHandler.HandleFunc("/download-pdf", testsHandler.DownloadPdf)
 	muxHandler.HandleFunc("/tests/copy-test", editor(testsHandler.CopyTest))
 	muxHandler.HandleFunc("/tests/validate-test", testsHandler.ValidateTest)
+	muxHandler.HandleFunc("/tests/check-chapter-link", editor(testsHandler.CheckChapterLink))
 
 	// Service-to-service JSON APIs for session creation (af_lms, quiz-creator). Guarded by
 	// CMS_SERVICE_TOKEN (bearer), not the Google-OIDC session — so they are also listed in
