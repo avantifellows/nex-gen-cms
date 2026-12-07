@@ -823,6 +823,11 @@ func (h *TestsHandler) CreateTest(responseWriter http.ResponseWriter, request *h
 		return
 	}
 
+	if err := testObj.TypeParams.ValidateMarks(); err != nil {
+		http.Error(responseWriter, err.Error(), http.StatusBadRequest)
+		return
+	}
+
 	_, err = h.testsService.AddObject(testObj, testsKey, resourcesEndPoint)
 	if err != nil {
 		handlerutils.WriteRemoteAPIError(responseWriter, "Error adding test", err)
@@ -900,6 +905,11 @@ func (h *TestsHandler) UpdateTest(responseWriter http.ResponseWriter, request *h
 		return
 	}
 
+	if err := testObj.TypeParams.ValidateMarks(); err != nil {
+		http.Error(responseWriter, err.Error(), http.StatusBadRequest)
+		return
+	}
+
 	testIdStr := request.URL.Query().Get("id")
 	testId := utils.StringToInt(testIdStr)
 
@@ -949,6 +959,11 @@ func (h *TestsHandler) UpdateTestSubject(responseWriter http.ResponseWriter, req
 	// Decode the JSON body into the subject object
 	if err := json.NewDecoder(request.Body).Decode(&incomingSubject); err != nil {
 		http.Error(responseWriter, "Error parsing JSON", http.StatusBadRequest)
+		return
+	}
+
+	if err := incomingSubject.ValidateMarks(); err != nil {
+		http.Error(responseWriter, err.Error(), http.StatusBadRequest)
 		return
 	}
 
