@@ -8,7 +8,6 @@ import (
 	"github.com/avantifellows/nex-gen-cms/di"
 	"github.com/avantifellows/nex-gen-cms/internal/auth"
 	"github.com/avantifellows/nex-gen-cms/internal/constants"
-	"github.com/avantifellows/nex-gen-cms/internal/handlers"
 	"github.com/avantifellows/nex-gen-cms/internal/middleware"
 )
 
@@ -95,8 +94,6 @@ func setup(configLoader ConfigLoader, muxHandler MuxHandler, appComponentPtr *di
 	// Dev-only bypass — guarded inside the handler by DEV_LOGIN_EMAIL being unset.
 	muxHandler.HandleFunc("/dev-login", loginHandler.DevLogin)
 
-	muxHandler.HandleFunc("/home", handlers.GenericHandler)
-
 	// Admin user management
 	adminUsers := appComponentPtr.AdminUsersHandler
 	muxHandler.HandleFunc("/admin/users", admin(adminUsers.List))
@@ -170,6 +167,7 @@ func setup(configLoader ConfigLoader, muxHandler MuxHandler, appComponentPtr *di
 	muxHandler.HandleFunc("/download-pdf", testsHandler.DownloadPdf)
 	muxHandler.HandleFunc("/tests/copy-test", editor(testsHandler.CopyTest))
 	muxHandler.HandleFunc("/tests/validate-test", testsHandler.ValidateTest)
+	muxHandler.HandleFunc("/tests/check-chapter-link", editor(testsHandler.CheckChapterLink))
 
 	// Service-to-service JSON APIs for session creation (af_lms, quiz-creator). Guarded by
 	// CMS_SERVICE_TOKEN (bearer), not the Google-OIDC session — so they are also listed in
