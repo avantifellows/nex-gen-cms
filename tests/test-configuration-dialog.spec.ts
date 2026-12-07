@@ -1,5 +1,5 @@
 import { test, expect, Page } from '@playwright/test';
-import { BASE_URL } from './utils';
+import { BASE_URL, HOME_PAGE_URL } from './utils';
 
 // The Test Configuration dialog normally opens over the edit screen. Here it opens over the home screen, with the
 // two edit-screen functions it calls (and the rule check of the problems) replaced by recorders.
@@ -35,7 +35,7 @@ async function openDialog(page: Page, ruleBody: object = { TestRule: { config: {
     await route.fulfill({ status: ruleChecks.chapterStatus, contentType: 'text/plain', body: ruleChecks.chapterBody });
   });
 
-  await page.goto(`${BASE_URL}/home`);
+  await page.goto(HOME_PAGE_URL);
   await page.evaluate((query) => {
     const w = window as any;
     const host = document.createElement('div');
