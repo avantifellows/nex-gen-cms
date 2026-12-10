@@ -1,7 +1,52 @@
 {{ if .Error }}
 <p id="bulk-upload-error" role="alert" class="text-sm text-danger">{{ .Error }}</p>
 {{ else }}
-<p id="bulk-upload-accepted" class="text-sm text-ink">
-    Received {{ .FileName }} ({{ .Size }}). Scanning the PDF is not connected yet.
-</p>
+<div id="bulk-upload-accepted" class="space-y-4">
+    <p class="text-sm text-ink">
+        Read {{ len .Problems }} problem{{ if ne (len .Problems) 1 }}s{{ end }} from {{ .FileName }} ({{ .Size }}).
+        Nothing has been saved yet.
+    </p>
+
+    {{ if .Problems }}
+    <div class="card overflow-x-auto">
+        <table id="bulk-upload-problems" class="app-table">
+            <thead>
+                <tr>
+                    <th>#</th>
+                    <th>Type</th>
+                    <th>Difficulty</th>
+                    <th>Topics</th>
+                    <th>Skills</th>
+                    <th>Answer</th>
+                    <th>Question</th>
+                </tr>
+            </thead>
+            <tbody class="text-sm text-ink-muted">
+                {{ range .Problems }}
+                <tr>
+                    <td>{{ .Number }}</td>
+                    <td>{{ .Subtype }}</td>
+                    <td>{{ .Difficulty }}</td>
+                    <td>{{ range $i, $name := .Topics }}{{ if $i }}, {{ end }}{{ $name }}{{ end }}</td>
+                    <td>{{ range $i, $name := .Skills }}{{ if $i }}, {{ end }}{{ $name }}{{ end }}</td>
+                    <td>{{ .Answers }}{{ if .AnswerSolved }} <span class="badge-warning" title="The PDF had no answer, so Claude worked it out">solved by AI</span>{{ end }}</td>
+                    <td>{{ .Question }}{{ if .HasFigure }} <span class="badge-warning" title="The problem uses a figure that is not in the text">figure</span>{{ end }}</td>
+                </tr>
+                {{ end }}
+            </tbody>
+        </table>
+    </div>
+    {{ end }}
+
+    {{ if .Rejected }}
+    <div id="bulk-upload-rejected" class="text-sm">
+        <p class="text-danger">{{ len .Rejected }} problem{{ if ne (len .Rejected) 1 }}s{{ end }} could not be used:</p>
+        <ul class="list-disc ml-6 text-ink-muted">
+            {{ range .Rejected }}
+            <li>Problem {{ .Number }} in the PDF: {{ .Reason }}{{ if .Preview }} ({{ .Preview }}){{ end }}</li>
+            {{ end }}
+        </ul>
+    </div>
+    {{ end }}
+</div>
 {{ end }}

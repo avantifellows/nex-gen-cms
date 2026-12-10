@@ -14,6 +14,7 @@ import (
 
 	"github.com/avantifellows/nex-gen-cms/internal/constants"
 	"github.com/avantifellows/nex-gen-cms/internal/dto"
+	"github.com/avantifellows/nex-gen-cms/internal/extraction"
 	"github.com/avantifellows/nex-gen-cms/internal/handlers/handlerutils"
 	"github.com/avantifellows/nex-gen-cms/internal/models"
 	"github.com/avantifellows/nex-gen-cms/internal/services"
@@ -61,15 +62,17 @@ type ProblemsHandler struct {
 	topicsService   *services.Service[models.Topic]
 	chaptersService *services.Service[models.Chapter]
 	tagsService     *services.Service[models.Tag]
+	// extractor reads the PDFs of the bulk upload; nil when no ANTHROPIC_API_KEY is set
+	extractor extraction.Extractor
 }
 
 func NewProblemsHandler(problemsService *services.Service[models.Problem],
 	skillsService *services.Service[models.Skill], subjectsService *services.Service[models.Subject],
 	topicsService *services.Service[models.Topic], chaptersService *services.Service[models.Chapter],
-	tagsService *services.Service[models.Tag]) *ProblemsHandler {
+	tagsService *services.Service[models.Tag], extractor extraction.Extractor) *ProblemsHandler {
 	return &ProblemsHandler{problemsService: problemsService, skillsService: skillsService,
 		subjectsService: subjectsService, topicsService: topicsService, chaptersService: chaptersService,
-		tagsService: tagsService}
+		tagsService: tagsService, extractor: extractor}
 }
 
 func (h *ProblemsHandler) GetProblem(responseWriter http.ResponseWriter, request *http.Request) {

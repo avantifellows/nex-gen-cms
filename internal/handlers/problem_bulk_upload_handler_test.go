@@ -2,17 +2,25 @@ package handlers
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"html/template"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avantifellows/nex-gen-cms/internal/constants"
 	"github.com/avantifellows/nex-gen-cms/internal/dto"
+	"github.com/avantifellows/nex-gen-cms/internal/extraction"
 	"github.com/avantifellows/nex-gen-cms/internal/models"
+	local_repo "github.com/avantifellows/nex-gen-cms/internal/repositories/local"
+	remote_repo "github.com/avantifellows/nex-gen-cms/internal/repositories/remote"
+	"github.com/avantifellows/nex-gen-cms/internal/services"
 )
 
 // bulkUploadFile is the file part of an upload request; a nil one sends no file at all.
@@ -37,9 +45,88 @@ func pdfBytes(size int) []byte {
 	return content
 }
 
-// postBulkUpload sends an upload to the handler. The result fragment is rendered from the project's template
-// folder, so the test runs from the project root, as the server does.
+// fakeExtractor stands in for Claude: it returns a ready result, and keeps what it was asked to read.
+type fakeExtractor struct {
+	result   *extraction.Result
+	err      error
+	calls    int
+	pdf      []byte
+	taxonomy extraction.Taxonomy
+}
+
+func (f *fakeExtractor) Extract(_ context.Context, pdf []byte, taxonomy extraction.Taxonomy) (*extraction.Result, error) {
+	f.calls++
+	f.pdf = pdf
+	f.taxonomy = taxonomy
+	return f.result, f.err
+}
+
+// oneProblem is what a fake extractor reads from a PDF unless a test says otherwise.
+func oneProblem() *extraction.Result {
+	return &extraction.Result{Problems: []extraction.Extracted{
+		extracted(extraction.SubtypeMCQSingleAnswer, "medium", "What is the SI unit of force?", []string{"1"}, []int16{12}, []int16{4}),
+	}}
+}
+
+// extracted is a problem as the extractor returns it, with the preview and answers a test cares about.
+func extracted(subtype, difficulty, preview string, answers []string, topicIDs, skillIDs []int16) extraction.Extracted {
+	return extraction.Extracted{
+		Problem: models.Problem{
+			Subtype: subtype, DifficultyLevel: difficulty, TopicIDs: topicIDs, SkillIDs: skillIDs,
+			LangVersions: []models.LangVersion{{LangCode: "en", MetaData: models.ProbMetaData{Answers: answers}}},
+		},
+		Preview: preview,
+	}
+}
+
+// The topics of chapter 12 as db-service sends them: two in use for curriculum 1, one archived, and one that
+// belongs to another curriculum.
+const topicsJSON = `[
+	{"id":12,"code":"KIN","name":[{"lang_code":"en","topic":"Kinematics"}],"chapter_id":12,"curriculums":[{"curriculum_id":1}],"cms_status_id":0},
+	{"id":13,"code":"DYN","name":[{"lang_code":"en","topic":"Dynamics"}],"chapter_id":12,"curriculums":[{"curriculum_id":1}],"cms_status_id":0},
+	{"id":14,"code":"OLD","name":[{"lang_code":"en","topic":"Archived"}],"chapter_id":12,"curriculums":[{"curriculum_id":1}],"cms_status_id":1},
+	{"id":15,"code":"OTH","name":[{"lang_code":"en","topic":"Other curriculum"}],"chapter_id":12,"curriculums":[{"curriculum_id":2}],"cms_status_id":0}
+]`
+
+const skillsJSON = `[{"id":3,"name":"Calculation"},{"id":4,"name":"Conceptual"}]`
+
+// newBulkUploadTestHandler is a problems handler that reads topics and skills from a fake db-service, and
+// reads PDFs with the given extractor. With brokenDB, the fake db-service fails every request.
+func newBulkUploadTestHandler(t *testing.T, extractor extraction.Extractor, brokenDB bool) *ProblemsHandler {
+	t.Helper()
+	dbService := httptest.NewServer(http.HandlerFunc(func(responseWriter http.ResponseWriter, request *http.Request) {
+		switch {
+		case brokenDB:
+			http.Error(responseWriter, "down", http.StatusInternalServerError)
+		case request.URL.Path == "/topic" && request.URL.Query().Get("chapter_id") == "12":
+			_, _ = responseWriter.Write([]byte(topicsJSON))
+		case request.URL.Path == "/skill":
+			_, _ = responseWriter.Write([]byte(skillsJSON))
+		default:
+			http.NotFound(responseWriter, request)
+		}
+	}))
+	t.Cleanup(dbService.Close)
+	t.Setenv("DB_SERVICE_ENDPOINT", dbService.URL+"/")
+
+	cacheRepo := local_repo.NewCacheRepository(time.Minute, time.Minute)
+	apiRepo := remote_repo.NewAPIRepository()
+	return &ProblemsHandler{
+		topicsService: services.NewService[models.Topic](cacheRepo, apiRepo),
+		skillsService: services.NewService[models.Skill](cacheRepo, apiRepo),
+		extractor:     extractor,
+	}
+}
+
+// postBulkUpload sends an upload to a handler whose extractor reads one problem from any PDF.
 func postBulkUpload(t *testing.T, fields map[string]string, file *bulkUploadFile) *httptest.ResponseRecorder {
+	t.Helper()
+	return postBulkUploadTo(t, newBulkUploadTestHandler(t, &fakeExtractor{result: oneProblem()}, false), fields, file)
+}
+
+// postBulkUploadTo sends an upload to the handler. The result fragment is rendered from the project's template
+// folder, so the test runs from the project root, as the server does.
+func postBulkUploadTo(t *testing.T, handler *ProblemsHandler, fields map[string]string, file *bulkUploadFile) *httptest.ResponseRecorder {
 	t.Helper()
 	// a test that posts more than once is already at the project root after its first call
 	if _, err := os.Stat("web/html"); err != nil {
@@ -70,7 +157,7 @@ func postBulkUpload(t *testing.T, fields map[string]string, file *bulkUploadFile
 	request := httptest.NewRequest(http.MethodPost, "/chapter/bulk-upload", &body)
 	request.Header.Set("Content-Type", writer.FormDataContentType())
 	recorder := httptest.NewRecorder()
-	(&ProblemsHandler{}).BulkUploadProblems(recorder, request)
+	handler.BulkUploadProblems(recorder, request)
 	return recorder
 }
 
@@ -139,7 +226,8 @@ func TestBulkUploadRejectsWhatIsNotAPDFUpload(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			recorder := postBulkUpload(t, test.fields, test.file)
+			extractor := &fakeExtractor{result: oneProblem()}
+			recorder := postBulkUploadTo(t, newBulkUploadTestHandler(t, extractor, false), test.fields, test.file)
 
 			if recorder.Code != test.wantStatus {
 				t.Errorf("got status %d, want %d: %s", recorder.Code, test.wantStatus, recorder.Body.String())
@@ -151,7 +239,144 @@ func TestBulkUploadRejectsWhatIsNotAPDFUpload(t *testing.T) {
 			if strings.Contains(body, "bulk-upload-accepted") {
 				t.Errorf("a rejected upload should not be shown as received: %s", body)
 			}
+			// the form shows an error answer only when it carries this header
+			if recorder.Header().Get(bulkUploadResultHeader) == "" {
+				t.Errorf("the error answer is missing the %s header", bulkUploadResultHeader)
+			}
+			// a file that fails a check is never sent to Claude, which costs money
+			if extractor.calls != 0 {
+				t.Errorf("the extractor was called %d times for a rejected upload", extractor.calls)
+			}
 		})
+	}
+}
+
+// What a valid upload sends to Claude, and what comes back to the screen.
+func TestBulkUploadReadsThePDFWithTheChaptersTopicsAndSkills(t *testing.T) {
+	figureProblem := extracted(extraction.SubtypeNumericalAnswer, "hard", "Find g <b>here</b>.", []string{"9.78", "9.83"}, nil, nil)
+	figureProblem.HasFigure, figureProblem.AnswerSolved = true, true
+	extractor := &fakeExtractor{result: &extraction.Result{
+		Problems: []extraction.Extracted{
+			extracted(extraction.SubtypeMCQSingleAnswer, "medium", "What is the SI unit of force?", []string{"1"}, []int16{12, 13}, []int16{4}),
+			figureProblem,
+		},
+		Rejected: []extraction.Rejected{{Number: 3, Reason: "It has no answer.", Preview: "Which one?"}},
+	}}
+	pdf := pdfBytes(4096)
+
+	recorder := postBulkUploadTo(t, newBulkUploadTestHandler(t, extractor, false), validBulkUploadFields(),
+		&bulkUploadFile{"forces.pdf", pdf})
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("got status %d, want 200: %s", recorder.Code, recorder.Body.String())
+	}
+	if extractor.calls != 1 || !bytes.Equal(extractor.pdf, pdf) {
+		t.Errorf("the extractor should read the whole PDF once: calls=%d, bytes=%d of %d", extractor.calls, len(extractor.pdf), len(pdf))
+	}
+	// only the chapter's topics of the chosen curriculum that are still in use, and every skill
+	wantTopics := []extraction.Option{{ID: 12, Name: "KIN - Kinematics"}, {ID: 13, Name: "DYN - Dynamics"}}
+	wantSkills := []extraction.Option{{ID: 3, Name: "Calculation"}, {ID: 4, Name: "Conceptual"}}
+	if !slices.Equal(extractor.taxonomy.Topics, wantTopics) || !slices.Equal(extractor.taxonomy.Skills, wantSkills) {
+		t.Errorf("taxonomy = %+v, want topics %v and skills %v", extractor.taxonomy, wantTopics, wantSkills)
+	}
+
+	body := recorder.Body.String()
+	for _, want := range []string{
+		"Read 2 problems from forces.pdf",
+		"Nothing has been saved yet.",
+		"KIN - Kinematics, DYN - Dynamics", // topics by name, in order
+		"Conceptual",
+		"9.78, 9.83",
+		"solved by AI",
+		">figure<",
+		// the text of a question is data: it is escaped, never shown as markup
+		"Find g &lt;b&gt;here&lt;/b&gt;.",
+		`id="bulk-upload-rejected"`,
+		"1 problem could not be used",
+		"Problem 3 in the PDF: It has no answer. (Which one?)",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the result is missing %q: %s", want, body)
+		}
+	}
+	if strings.Contains(body, "<b>here</b>") {
+		t.Errorf("a question must not be shown as markup: %s", body)
+	}
+}
+
+func TestBulkUploadOfAPDFWithNoProblems(t *testing.T) {
+	extractor := &fakeExtractor{result: &extraction.Result{}}
+
+	recorder := postBulkUploadTo(t, newBulkUploadTestHandler(t, extractor, false), validBulkUploadFields(),
+		&bulkUploadFile{"blank.pdf", pdfBytes(1024)})
+
+	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), "Read 0 problems from blank.pdf") {
+		t.Errorf("got status %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if strings.Contains(recorder.Body.String(), "bulk-upload-problems") {
+		t.Errorf("there should be no table without problems")
+	}
+}
+
+// A server with no ANTHROPIC_API_KEY still runs, and tells the user why a PDF cannot be read.
+func TestBulkUploadWithoutAnExtractorSaysItIsNotSetUp(t *testing.T) {
+	recorder := postBulkUploadTo(t, newBulkUploadTestHandler(t, nil, false), validBulkUploadFields(),
+		&bulkUploadFile{"a.pdf", pdfBytes(1024)})
+
+	if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), "ANTHROPIC_API_KEY") {
+		t.Errorf("got status %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if recorder.Header().Get(bulkUploadResultHeader) == "" {
+		t.Errorf("the answer is missing the %s header", bulkUploadResultHeader)
+	}
+}
+
+// Each way that reading can fail tells the user what to do, and never shows the technical error.
+func TestBulkUploadSaysWhyReadingFailed(t *testing.T) {
+	tests := []struct {
+		name        string
+		err         error
+		wantStatus  int
+		wantMessage string
+	}{
+		{"Claude declines", extraction.ErrRefused, http.StatusUnprocessableEntity, "could not be read."},
+		{"too many problems", extraction.ErrTooLong, http.StatusUnprocessableEntity, "Split it into smaller PDFs."},
+		{"it takes too long", context.DeadlineExceeded, http.StatusGatewayTimeout, "took too long"},
+		{"the API is down", errors.New("secret internal detail"), http.StatusBadGateway, "Try again in a moment."},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			extractor := &fakeExtractor{err: test.err}
+
+			recorder := postBulkUploadTo(t, newBulkUploadTestHandler(t, extractor, false), validBulkUploadFields(),
+				&bulkUploadFile{"a.pdf", pdfBytes(1024)})
+
+			if recorder.Code != test.wantStatus || !strings.Contains(recorder.Body.String(), test.wantMessage) {
+				t.Errorf("got status %d, want %d with %q: %s", recorder.Code, test.wantStatus, test.wantMessage, recorder.Body.String())
+			}
+			if strings.Contains(recorder.Body.String(), "secret internal detail") {
+				t.Errorf("the technical error must not be shown: %s", recorder.Body.String())
+			}
+			if recorder.Header().Get(bulkUploadResultHeader) == "" {
+				t.Errorf("the answer is missing the %s header", bulkUploadResultHeader)
+			}
+		})
+	}
+}
+
+// Without the chapter's topics and the skills there is nothing to tag with, so Claude is not asked.
+func TestBulkUploadWhenTopicsCannotBeLoaded(t *testing.T) {
+	extractor := &fakeExtractor{result: oneProblem()}
+
+	recorder := postBulkUploadTo(t, newBulkUploadTestHandler(t, extractor, true), validBulkUploadFields(),
+		&bulkUploadFile{"a.pdf", pdfBytes(1024)})
+
+	if recorder.Code != http.StatusBadGateway || !strings.Contains(recorder.Body.String(), "topics and skills") {
+		t.Errorf("got status %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if extractor.calls != 0 {
+		t.Errorf("the extractor should not be called without topics: %d calls", extractor.calls)
 	}
 }
 
@@ -238,6 +463,8 @@ func TestBulkUploadScreenForAChapter(t *testing.T) {
 		`name="chapter_id" value="12"`,
 		`type="file" id="bulk-upload-file" name="pdf" accept="application/pdf,.pdf" required`,
 		"PDF only, up to 20 MB.",
+		// an error answer is shown only when it carries the header, so a proxy's error page is not
+		`event.detail.xhr.getResponseHeader('X-Bulk-Upload-Result')`,
 		"event.detail.shouldSwap = true",
 		"Chapter PH-11-03",
 		`id="bulk-upload-btn"`,

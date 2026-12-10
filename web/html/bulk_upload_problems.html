@@ -5,11 +5,12 @@
 
     <!-- The PDF goes up as a multipart request and the server answers with an HTML fragment for the result box.
          The curriculum, grade and subject picked at the top of the screen go along, as they do when saving one
-         problem. htmx does not swap 4xx answers by default, but those hold the error message to show. -->
+         problem. htmx does not swap error answers by default, but the server's own error messages are fragments
+         to show: they carry the X-Bulk-Upload-Result header, which an error page from a proxy does not. -->
     <form id="bulk-upload-form" class="space-y-4" hx-post="/chapter/bulk-upload" hx-encoding="multipart/form-data"
         hx-include="#curriculum-dropdown, #grade-dropdown, #subject-dropdown"
         hx-target="#bulk-upload-result" hx-swap="innerHTML" hx-disabled-elt="#bulk-upload-btn"
-        hx-on::before-swap="if (event.detail.xhr.status >= 400 && event.detail.xhr.status < 500) { event.detail.shouldSwap = true; event.detail.isError = false; }">
+        hx-on::before-swap="if (event.detail.xhr.status >= 400 && event.detail.xhr.getResponseHeader('X-Bulk-Upload-Result')) { event.detail.shouldSwap = true; event.detail.isError = false; }">
 
         <input type="hidden" name="chapter_id" value="{{ .ChapterPtr.ID }}">
 

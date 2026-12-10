@@ -2,17 +2,24 @@ package handlers
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"path"
 	"strings"
+	"time"
 
+	"github.com/avantifellows/nex-gen-cms/internal/constants"
 	"github.com/avantifellows/nex-gen-cms/internal/dto"
+	"github.com/avantifellows/nex-gen-cms/internal/extraction"
 	"github.com/avantifellows/nex-gen-cms/internal/handlers/handlerutils"
+	"github.com/avantifellows/nex-gen-cms/internal/models"
 	"github.com/avantifellows/nex-gen-cms/internal/views"
 	"github.com/avantifellows/nex-gen-cms/utils"
+	"github.com/thoas/go-funk"
 )
 
 const bulkUploadProblemsTemplate = "bulk_upload_problems.html"
@@ -31,16 +38,37 @@ const (
 
 	// bulkUploadMemoryBytes is how much of the upload is parsed in memory; the rest of a large file goes to disk.
 	bulkUploadMemoryBytes = 1 << 20
+
+	// bulkExtractTimeout is how long one upload waits for Claude to read its PDF.
+	bulkExtractTimeout = 5 * time.Minute
+
+	// bulkUploadResultHeader marks the answers that the form shows even when their status is an error.
+	bulkUploadResultHeader = "X-Bulk-Upload-Result"
 )
 
 // pdfSignature is how every PDF starts; the file extension and the browser's content type can say anything.
 var pdfSignature = []byte("%PDF-")
 
-// bulkUploadResult is what the bulk upload form shows below itself: an error, or the accepted file.
+// bulkUploadResult is what the bulk upload form shows below itself: an error, or what was read from the PDF.
 type bulkUploadResult struct {
 	Error    string
 	FileName string
 	Size     string
+	Problems []bulkUploadRow
+	Rejected []extraction.Rejected
+}
+
+// bulkUploadRow is a problem read from the PDF, as the result table shows it.
+type bulkUploadRow struct {
+	Number       int
+	Subtype      string
+	Difficulty   string
+	Topics       []string
+	Skills       []string
+	Question     string
+	Answers      string
+	HasFigure    bool
+	AnswerSolved bool
 }
 
 // BulkUploadProblems serves the bulk upload screen (GET) and receives its PDF (POST).
@@ -87,7 +115,8 @@ func (h *ProblemsHandler) uploadBulkProblemsPDF(responseWriter http.ResponseWrit
 	}
 	defer func() { _ = request.MultipartForm.RemoveAll() }()
 
-	if chapterID, err := utils.StringToIntType[int16](request.FormValue(QueryParamChapterID)); err != nil || chapterID <= 0 {
+	chapterID, err := utils.StringToIntType[int16](request.FormValue(QueryParamChapterID))
+	if err != nil || chapterID <= 0 {
 		writeBulkUploadError(responseWriter, http.StatusBadRequest, "The chapter is missing. Go back and start again.")
 		return
 	}
@@ -125,19 +154,129 @@ func (h *ProblemsHandler) uploadBulkProblemsPDF(responseWriter http.ResponseWrit
 		return
 	}
 
+	if h.extractor == nil {
+		writeBulkUploadError(responseWriter, http.StatusServiceUnavailable,
+			"Reading PDFs is not set up on this server: ANTHROPIC_API_KEY is missing.")
+		return
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		writeBulkUploadError(responseWriter, http.StatusBadRequest, "The upload could not be read. Choose the PDF again.")
+		return
+	}
+	pdf, err := io.ReadAll(file)
+	if err != nil {
+		writeBulkUploadError(responseWriter, http.StatusBadRequest, "The upload could not be read. Choose the PDF again.")
+		return
+	}
+
+	taxonomy, err := h.bulkUploadTaxonomy(chapterID, curriculumID)
+	if err != nil {
+		log.Printf("bulk upload: loading the topics and skills: %v", err)
+		writeBulkUploadError(responseWriter, http.StatusBadGateway,
+			"The topics and skills of this chapter could not be loaded. Try again in a moment.")
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(request.Context(), bulkExtractTimeout)
+	defer cancel()
+	extracted, err := h.extractor.Extract(ctx, pdf, *taxonomy)
+	if err != nil {
+		log.Printf("bulk upload: reading the PDF: %v", err)
+		status, message := bulkExtractionFailure(err)
+		writeBulkUploadError(responseWriter, status, message)
+		return
+	}
+
 	views.ExecuteTemplate(bulkUploadResultTemplate, responseWriter, bulkUploadResult{
 		FileName: fileName,
 		Size:     fmt.Sprintf("%.1f MB", float64(header.Size)/(1<<20)),
+		Problems: newBulkUploadRows(extracted.Problems, *taxonomy),
+		Rejected: extracted.Rejected,
 	}, nil)
+}
+
+// bulkUploadTaxonomy is what the problems of the chapter can be tagged with: the chapter's topics of the chosen
+// curriculum that are still in use, and the skills.
+func (h *ProblemsHandler) bulkUploadTaxonomy(chapterID, curriculumID int16) (*extraction.Taxonomy, error) {
+	topics, err := h.topicsService.GetList(
+		fmt.Sprintf("%s?chapter_id=%d", handlerutils.TopicsEndPoint, chapterID), handlerutils.TopicsKey, false, true)
+	if err != nil {
+		return nil, fmt.Errorf("topics: %w", err)
+	}
+	skills, err := h.skillsService.GetList(skillsEndPoint, skillsKey, false, false)
+	if err != nil {
+		return nil, fmt.Errorf("skills: %w", err)
+	}
+
+	taxonomy := &extraction.Taxonomy{}
+	for _, topic := range funk.Filter(*topics, func(t *models.Topic) bool {
+		return t.StatusID != constants.StatusArchived && t.HasCurriculumID(curriculumID)
+	}).([]*models.Topic) {
+		taxonomy.Topics = append(taxonomy.Topics, extraction.Option{
+			ID:   topic.ID,
+			Name: strings.TrimSpace(topic.Code + " - " + topic.GetNameByLang("en")),
+		})
+	}
+	for _, skill := range *skills {
+		taxonomy.Skills = append(taxonomy.Skills, extraction.Option{ID: skill.ID, Name: skill.Name})
+	}
+	return taxonomy, nil
+}
+
+func newBulkUploadRows(problems []extraction.Extracted, taxonomy extraction.Taxonomy) []bulkUploadRow {
+	names := func(options []extraction.Option, ids []int16) []string {
+		var found []string
+		for _, id := range ids {
+			for _, option := range options {
+				if option.ID == id {
+					found = append(found, option.Name)
+				}
+			}
+		}
+		return found
+	}
+
+	rows := make([]bulkUploadRow, 0, len(problems))
+	for index, extracted := range problems {
+		problem := extracted.Problem
+		rows = append(rows, bulkUploadRow{
+			Number:       index + 1,
+			Subtype:      problem.Subtype,
+			Difficulty:   problem.DifficultyLevel,
+			Topics:       names(taxonomy.Topics, problem.TopicIDs),
+			Skills:       names(taxonomy.Skills, problem.SkillIDs),
+			Question:     extracted.Preview,
+			Answers:      strings.Join(problem.LangVersions[0].MetaData.Answers, ", "),
+			HasFigure:    extracted.HasFigure,
+			AnswerSolved: extracted.AnswerSolved,
+		})
+	}
+	return rows
+}
+
+// bulkExtractionFailure says what to tell the user when Claude could not read the PDF.
+func bulkExtractionFailure(err error) (int, string) {
+	switch {
+	case errors.Is(err, extraction.ErrRefused):
+		return http.StatusUnprocessableEntity, "This PDF could not be read."
+	case errors.Is(err, extraction.ErrTooLong):
+		return http.StatusUnprocessableEntity, "This PDF has too many problems to read in one go. Split it into smaller PDFs."
+	case errors.Is(err, context.DeadlineExceeded):
+		return http.StatusGatewayTimeout, "Reading the PDF took too long. Try a smaller PDF."
+	default:
+		return http.StatusBadGateway, "The PDF could not be read right now. Try again in a moment."
+	}
 }
 
 func bulkUploadTooLargeMessage() string {
 	return fmt.Sprintf("The PDF is too large. The limit is %d MB.", maxBulkUploadPDFBytes>>20)
 }
 
-// writeBulkUploadError answers with an error fragment. The form lets htmx swap 4xx responses, so the user sees it.
+// writeBulkUploadError answers with an error fragment. The form swaps an error status only when the answer
+// carries bulkUploadResultHeader, so that an error page from a proxy in front of the server is not swapped in.
 func writeBulkUploadError(responseWriter http.ResponseWriter, status int, message string) {
 	responseWriter.Header().Set("Content-Type", "text/html; charset=utf-8")
+	responseWriter.Header().Set(bulkUploadResultHeader, "error")
 	responseWriter.WriteHeader(status)
 	views.ExecuteTemplate(bulkUploadResultTemplate, responseWriter, bulkUploadResult{Error: message}, nil)
 }

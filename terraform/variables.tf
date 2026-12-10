@@ -76,6 +76,13 @@ variable "cms_service_token" {
   sensitive   = true
 }
 
+variable "anthropic_api_key" {
+  description = "Anthropic API key used to read PDFs on the Bulk Upload screen; empty turns PDF reading off"
+  type        = string
+  sensitive   = true
+  default     = ""
+}
+
 variable "database_url" {
   description = "Postgres DSN used for direct cms_user_permission lookups (e.g. postgres://user:pass@host:5432/db?sslmode=require)"
   type        = string

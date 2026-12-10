@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/avantifellows/nex-gen-cms/internal/auth"
+	"github.com/avantifellows/nex-gen-cms/internal/extraction"
 	"github.com/avantifellows/nex-gen-cms/internal/handlers"
 	"github.com/avantifellows/nex-gen-cms/internal/models"
 	pgrepo "github.com/avantifellows/nex-gen-cms/internal/repositories/db"
@@ -90,7 +91,7 @@ func NewAppComponent() (*AppComponent, error) {
 	testsHandler := handlers.NewTestsHandler(testsService, subjectsService, problemsService, testRulesService,
 		curriculumsService, gradesService, examsService, pdfStore)
 	problemsHandler := handlers.NewProblemsHandler(problemsService, skillsService, subjectsService, topicsService,
-		chaptersService, tagsService)
+		chaptersService, tagsService, extraction.NewClaudeExtractor())
 	tagsHandler := handlers.NewTagsHandler(tagsService)
 	examsHandler := handlers.NewExamsHandler(examsService)
 
