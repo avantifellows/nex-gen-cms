@@ -62,17 +62,21 @@ type ProblemsHandler struct {
 	topicsService   *services.Service[models.Topic]
 	chaptersService *services.Service[models.Chapter]
 	tagsService     *services.Service[models.Tag]
-	// extractor reads the PDFs of the bulk upload; nil when no OPENROUTER_API_KEY is set
-	extractor extraction.Extractor
+	// jobs read the PDFs of the bulk upload in the background; nil when no OPENROUTER_API_KEY is set
+	jobs *extraction.Jobs
 }
 
 func NewProblemsHandler(problemsService *services.Service[models.Problem],
 	skillsService *services.Service[models.Skill], subjectsService *services.Service[models.Subject],
 	topicsService *services.Service[models.Topic], chaptersService *services.Service[models.Chapter],
 	tagsService *services.Service[models.Tag], extractor extraction.Extractor) *ProblemsHandler {
-	return &ProblemsHandler{problemsService: problemsService, skillsService: skillsService,
+	h := &ProblemsHandler{problemsService: problemsService, skillsService: skillsService,
 		subjectsService: subjectsService, topicsService: topicsService, chaptersService: chaptersService,
-		tagsService: tagsService, extractor: extractor}
+		tagsService: tagsService}
+	if extractor != nil {
+		h.jobs = extraction.NewJobs(extractor)
+	}
+	return h
 }
 
 func (h *ProblemsHandler) GetProblem(responseWriter http.ResponseWriter, request *http.Request) {

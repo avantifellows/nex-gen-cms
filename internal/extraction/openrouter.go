@@ -77,8 +77,8 @@ type chatResponse struct {
 }
 
 // Extract sends the PDF to the model and checks what comes back against the taxonomy.
-func (e *OpenRouterExtractor) Extract(ctx context.Context, pdf []byte, taxonomy Taxonomy) (*Result, error) {
-	response, err := e.send(ctx, e.request(pdf, taxonomy))
+func (e *OpenRouterExtractor) Extract(ctx context.Context, pdf []byte, taxonomy Taxonomy, scope Scope) (*Result, error) {
+	response, err := e.send(ctx, e.request(pdf, taxonomy, scope))
 	if err != nil {
 		return nil, err
 	}
@@ -179,7 +179,7 @@ func (e *OpenRouterExtractor) send(ctx context.Context, params map[string]any) (
 
 // request builds the call: the instructions, then the PDF and what to do with it. The answer is held to a JSON
 // schema in which the topic and skill ids can only be ones of this chapter.
-func (e *OpenRouterExtractor) request(pdf []byte, taxonomy Taxonomy) map[string]any {
+func (e *OpenRouterExtractor) request(pdf []byte, taxonomy Taxonomy, scope Scope) map[string]any {
 	params := map[string]any{
 		"model":      e.model,
 		"max_tokens": maxOutputTokens,
@@ -190,7 +190,7 @@ func (e *OpenRouterExtractor) request(pdf []byte, taxonomy Taxonomy) map[string]
 					"filename":  "problems.pdf",
 					"file_data": "data:application/pdf;base64," + base64.StdEncoding.EncodeToString(pdf),
 				}},
-				{"type": "text", "text": userPrompt(taxonomy)},
+				{"type": "text", "text": userPrompt(taxonomy, scope)},
 			}},
 		},
 		"response_format": map[string]any{
@@ -260,12 +260,32 @@ Topics and skills:
 - "topic_ids" and "skill_ids" use only the ids in the lists that the user gives you. Never invent an id.
 - Give the topic or topics that the problem tests, usually one. Give up to two skills that solving it needs. An empty list is correct when nothing in the list fits.`
 
-func userPrompt(taxonomy Taxonomy) string {
+func userPrompt(taxonomy Taxonomy, scope Scope) string {
 	var prompt strings.Builder
-	prompt.WriteString("Extract every problem from the attached PDF.\n\n")
+	prompt.WriteString("Extract every problem from the attached PDF.\n")
+	writeScope(&prompt, scope)
+	prompt.WriteString("\n")
 	writeOptions(&prompt, "Topics you may assign (id: name)", taxonomy.Topics)
 	writeOptions(&prompt, "Skills you may assign (id: name)", taxonomy.Skills)
 	return prompt.String()
+}
+
+// writeScope tells the model which pages are its own when the PDF is only a part of a longer document, so that
+// every problem is read once: by the chunk in which it begins.
+func writeScope(prompt *strings.Builder, scope Scope) {
+	if scope.OwnPages == 0 {
+		return
+	}
+	last := scope.FirstPage + scope.OwnPages - 1
+	fmt.Fprintf(prompt, "\nThis PDF is a part of a longer document. Its first %d page(s) are pages %d to %d of the document and are yours.\n",
+		scope.OwnPages, scope.FirstPage, last)
+	if scope.Lookahead {
+		fmt.Fprintf(prompt, "The last page of the PDF, page %d of the document, is only there so that you can finish a problem that begins on your last page and runs over. Do not extract any problem that begins on that page.\n", last+1)
+	}
+	if scope.FirstPage > 1 {
+		prompt.WriteString("If the top of your first page holds the end of a problem that began on the page before, skip that part: another reading has it.\n")
+	}
+	prompt.WriteString("Extract every problem that begins on your pages, and each one only once.\n")
 }
 
 func writeOptions(prompt *strings.Builder, heading string, options []Option) {

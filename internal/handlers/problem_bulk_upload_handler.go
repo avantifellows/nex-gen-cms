@@ -12,8 +12,8 @@ import (
 	"path"
 	"strconv"
 	"strings"
-	"time"
 
+	"github.com/avantifellows/nex-gen-cms/internal/auth"
 	"github.com/avantifellows/nex-gen-cms/internal/constants"
 	"github.com/avantifellows/nex-gen-cms/internal/dto"
 	"github.com/avantifellows/nex-gen-cms/internal/extraction"
@@ -26,6 +26,7 @@ import (
 
 const bulkUploadProblemsTemplate = "bulk_upload_problems.html"
 const bulkUploadResultTemplate = "bulk_upload_result.html"
+const bulkUploadProgressTemplate = "bulk_upload_progress.html"
 
 const (
 	// bulkUploadFormField is the name of the file input on the bulk upload form.
@@ -41,10 +42,6 @@ const (
 	// bulkUploadMemoryBytes is how much of the upload is parsed in memory; the rest of a large file goes to disk.
 	bulkUploadMemoryBytes = 1 << 20
 
-	// bulkExtractTimeout is how long one upload waits for the model to read its PDF. nginx waits 10 minutes
-	// as well (terraform/user-data.sh), so the two are changed together.
-	bulkExtractTimeout = 10 * time.Minute
-
 	// bulkUploadResultHeader marks the answers that the form shows even when their status is an error.
 	bulkUploadResultHeader = "X-Bulk-Upload-Result"
 )
@@ -54,16 +51,36 @@ var pdfSignature = []byte("%PDF-")
 
 // bulkUploadResult is what the bulk upload form shows below itself: an error, or what was read from the PDF.
 type bulkUploadResult struct {
-	Error    string
-	FileName string
-	Size     string
-	Problems []bulkUploadRow
-	Rejected []extraction.Rejected
+	Error      string
+	FileName   string
+	Size       string
+	TotalPages int
+	Problems   []bulkUploadRow
+	Rejected   []extraction.Rejected
+	// Failed lists the pages that could not be read, when the rest could
+	Failed []bulkUploadFailure
+}
+
+// bulkUploadFailure is a part of the PDF that could not be read.
+type bulkUploadFailure struct {
+	Pages   string
+	Message string
+}
+
+// bulkUploadProgress is what the form shows while the PDF is being read: a bar that its page keeps asking about.
+type bulkUploadProgress struct {
+	ID         string
+	FileName   string
+	TotalPages int
+	Total      int // chunks; 0 while the PDF is being cut up
+	Done       int
+	Percent    int
 }
 
 // bulkUploadRow is a problem read from the PDF, as the result table shows it.
 type bulkUploadRow struct {
 	Number       int
+	Pages        string
 	Subtype      string
 	Difficulty   string
 	Topics       []string
@@ -165,7 +182,7 @@ func (h *ProblemsHandler) uploadBulkProblemsPDF(responseWriter http.ResponseWrit
 		return
 	}
 
-	if h.extractor == nil {
+	if h.jobs == nil {
 		writeBulkUploadError(responseWriter, http.StatusServiceUnavailable,
 			"Reading PDFs is not set up on this server: OPENROUTER_API_KEY is missing.")
 		return
@@ -188,22 +205,80 @@ func (h *ProblemsHandler) uploadBulkProblemsPDF(responseWriter http.ResponseWrit
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(request.Context(), bulkExtractTimeout)
-	defer cancel()
-	extracted, err := h.extractor.Extract(ctx, pdf, *taxonomy)
+	// the reading goes on in the background, a few pages at a time, and the page asks how far it has got
+	jobID, err := h.jobs.Start(bulkUploadOwner(request), extraction.JobInfo{FileName: fileName, SizeBytes: header.Size}, pdf, *taxonomy)
 	if err != nil {
-		log.Printf("bulk upload: reading the PDF: %v", err)
 		status, message := bulkExtractionFailure(err)
+		if status >= http.StatusInternalServerError {
+			log.Printf("bulk upload: starting to read the PDF: %v", err)
+		}
 		writeBulkUploadError(responseWriter, status, message)
 		return
 	}
+	snapshot, _ := h.jobs.Get(jobID, bulkUploadOwner(request))
+	renderBulkUploadSnapshot(responseWriter, snapshot)
+}
 
-	views.ExecuteTemplate(bulkUploadResultTemplate, responseWriter, bulkUploadResult{
-		FileName: fileName,
-		Size:     fmt.Sprintf("%.1f MB", float64(header.Size)/(1<<20)),
-		Problems: newBulkUploadRows(extracted.Problems, *taxonomy),
-		Rejected: extracted.Rejected,
-	}, nil)
+// BulkUploadProgress answers the page's question of how far the reading of its PDF has got: with the progress
+// bar again while it goes on, and with the problems that were read once it is done.
+func (h *ProblemsHandler) BulkUploadProgress(responseWriter http.ResponseWriter, request *http.Request) {
+	if request.Method != http.MethodGet {
+		responseWriter.Header().Set("Allow", http.MethodGet)
+		http.Error(responseWriter, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if h.jobs == nil {
+		writeBulkUploadError(responseWriter, http.StatusServiceUnavailable,
+			"Reading PDFs is not set up on this server: OPENROUTER_API_KEY is missing.")
+		return
+	}
+	snapshot, ok := h.jobs.Get(request.URL.Query().Get("job"), bulkUploadOwner(request))
+	if !ok {
+		// the server was restarted, or the upload is more than an hour old
+		writeBulkUploadError(responseWriter, http.StatusNotFound, "This upload is no longer available. Upload the PDF again.")
+		return
+	}
+	renderBulkUploadSnapshot(responseWriter, snapshot)
+}
+
+// bulkUploadOwner is who a reading belongs to. Only that person can ask about it.
+func bulkUploadOwner(request *http.Request) string {
+	if claims := auth.FromContext(request.Context()); claims != nil {
+		return claims.Email
+	}
+	return ""
+}
+
+func renderBulkUploadSnapshot(responseWriter http.ResponseWriter, snapshot *extraction.Snapshot) {
+	if !snapshot.Finished {
+		progress := bulkUploadProgress{
+			ID: snapshot.ID, FileName: snapshot.Info.FileName, TotalPages: snapshot.TotalPages,
+			Total: len(snapshot.Chunks), Done: snapshot.ChunksFinished(),
+		}
+		if progress.Total > 0 {
+			progress.Percent = progress.Done * 100 / progress.Total
+		}
+		views.ExecuteTemplate(bulkUploadProgressTemplate, responseWriter, progress, nil)
+		return
+	}
+
+	if snapshot.Err != nil {
+		status, message := bulkExtractionFailure(snapshot.Err)
+		writeBulkUploadError(responseWriter, status, message)
+		return
+	}
+	result := bulkUploadResult{
+		FileName:   snapshot.Info.FileName,
+		Size:       fmt.Sprintf("%.1f MB", float64(snapshot.Info.SizeBytes)/(1<<20)),
+		TotalPages: snapshot.TotalPages,
+		Problems:   newBulkUploadRows(snapshot.Problems, snapshot.Taxonomy),
+		Rejected:   snapshot.Rejected,
+	}
+	for _, failed := range snapshot.FailedChunks() {
+		_, message := bulkExtractionFailure(failed.Err)
+		result.Failed = append(result.Failed, bulkUploadFailure{Pages: failed.Pages, Message: message})
+	}
+	views.ExecuteTemplate(bulkUploadResultTemplate, responseWriter, result, nil)
 }
 
 // bulkUploadTaxonomy is what the problems of the chapter can be tagged with: the chapter's topics of the chosen
@@ -253,6 +328,7 @@ func newBulkUploadRows(problems []extraction.Extracted, taxonomy extraction.Taxo
 		content := problem.LangVersions[0].MetaData
 		rows = append(rows, bulkUploadRow{
 			Number:       index + 1,
+			Pages:        extracted.Pages,
 			Subtype:      problem.Subtype,
 			Difficulty:   problem.DifficultyLevel,
 			Topics:       names(taxonomy.Topics, problem.TopicIDs),
@@ -302,13 +378,17 @@ func bulkUploadSolution(content models.ProbMetaData) template.HTML {
 func bulkExtractionFailure(err error) (int, string) {
 	switch {
 	case errors.Is(err, extraction.ErrRefused):
-		return http.StatusUnprocessableEntity, "This PDF could not be read."
+		return http.StatusUnprocessableEntity, "These pages could not be read."
 	case errors.Is(err, extraction.ErrTooLong):
-		return http.StatusUnprocessableEntity, "This PDF has too many problems to read in one go. Split it into smaller PDFs."
+		return http.StatusUnprocessableEntity, "These pages have too many problems to read in one go. Upload them as a smaller PDF."
+	case errors.Is(err, extraction.ErrTooManyPages):
+		return http.StatusUnprocessableEntity, fmt.Sprintf("This PDF has too many pages. The limit is %d pages. Split it and upload the parts one by one.", extraction.MaxPages)
+	case errors.Is(err, extraction.ErrUnreadablePDF):
+		return http.StatusUnprocessableEntity, "This PDF could not be opened. It may be damaged or protected by a password."
 	case errors.Is(err, context.DeadlineExceeded):
-		return http.StatusGatewayTimeout, "Reading the PDF took too long. Try a smaller PDF."
+		return http.StatusGatewayTimeout, "Reading these pages took too long."
 	default:
-		return http.StatusBadGateway, "The PDF could not be read right now. Try again in a moment."
+		return http.StatusBadGateway, "These pages could not be read right now."
 	}
 }
 

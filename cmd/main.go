@@ -189,6 +189,7 @@ func setup(configLoader ConfigLoader, muxHandler MuxHandler, appComponentPtr *di
 	muxHandler.HandleFunc("/chapter/add-problem", editor(problemsHandler.AddProblem))
 	muxHandler.Handle("/chapter/add-problem-dialog", middleware.RequireHTMX(middleware.RequireRole(auth.RoleEditor, http.HandlerFunc(problemsHandler.LoadAddProblemDialog))))
 	muxHandler.HandleFunc("/chapter/bulk-upload", editor(problemsHandler.BulkUploadProblems))
+	muxHandler.HandleFunc("/chapter/bulk-upload/progress", editor(problemsHandler.BulkUploadProgress))
 	muxHandler.HandleFunc("/chapter/copy-problem", editor(problemsHandler.CopyProblem))
 	muxHandler.Handle("/chapter/copy-problem-dialog", middleware.RequireHTMX(middleware.RequireRole(auth.RoleEditor, http.HandlerFunc(problemsHandler.LoadCopyProblemDialog))))
 	muxHandler.HandleFunc("/chapter/add-problem/add-topic-dialog", editor(problemsHandler.AddTopicModal))

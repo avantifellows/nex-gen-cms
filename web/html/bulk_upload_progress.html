@@ -1,0 +1,18 @@
+<!-- The page asks the server how far the reading has got every 2 seconds. The answer replaces the contents of the result area (the form's hx-target, which stays in the page so that the
+     MathJax extension can typeset what arrives): with
+     this progress again while it goes on, and with the problems that were read once it is done, which stops the asking. -->
+<div id="bulk-upload-progress" class="space-y-2" role="status"
+    hx-get="/chapter/bulk-upload/progress?job={{ .ID }}" hx-trigger="every 2s"
+    hx-include="unset" hx-disabled-elt="this">
+    {{ if .Total }}
+    <p class="text-sm text-ink">
+        Reading {{ .FileName }} ({{ .TotalPages }} page{{ if ne .TotalPages 1 }}s{{ end }}): {{ .Done }} of {{ .Total }} parts done.
+    </p>
+    <div class="h-2 w-full rounded bg-border overflow-hidden" aria-hidden="true">
+        <div class="h-2 bg-primary" style="width: {{ .Percent }}%"></div>
+    </div>
+    {{ else }}
+    <p class="text-sm text-ink">Preparing {{ .FileName }} ({{ .TotalPages }} page{{ if ne .TotalPages 1 }}s{{ end }})…</p>
+    {{ end }}
+    <p class="text-xs text-ink-muted">Keep this page open. Nothing is saved yet.</p>
+</div>

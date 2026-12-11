@@ -4,7 +4,7 @@
 <!-- data-mathjax makes the app typeset the \( \) maths of the questions once this fragment is swapped in -->
 <div id="bulk-upload-accepted" class="space-y-4" data-mathjax="true">
     <p class="text-sm text-ink">
-        Read {{ len .Problems }} problem{{ if ne (len .Problems) 1 }}s{{ end }} from {{ .FileName }} ({{ .Size }}).
+        Read {{ len .Problems }} problem{{ if ne (len .Problems) 1 }}s{{ end }} from {{ .FileName }} ({{ .TotalPages }} page{{ if ne .TotalPages 1 }}s{{ end }}, {{ .Size }}).
         Nothing has been saved yet.
     </p>
 
@@ -55,12 +55,24 @@
     </div>
     {{ end }}
 
+    {{ if .Failed }}
+    <div id="bulk-upload-failed" class="text-sm" role="alert">
+        <p class="text-danger">Some pages could not be read, so their problems are missing from the list:</p>
+        <ul class="list-disc ml-6 text-ink-muted">
+            {{ range .Failed }}
+            <li>Pages {{ .Pages }}: {{ .Message }}</li>
+            {{ end }}
+        </ul>
+        <p class="text-ink-muted">The other pages were read. Upload the missing pages again as a separate PDF.</p>
+    </div>
+    {{ end }}
+
     {{ if .Rejected }}
     <div id="bulk-upload-rejected" class="text-sm">
         <p class="text-danger">{{ len .Rejected }} problem{{ if ne (len .Rejected) 1 }}s{{ end }} could not be used:</p>
         <ul class="list-disc ml-6 text-ink-muted">
             {{ range .Rejected }}
-            <li>Problem {{ .Number }} in the PDF: {{ .Reason }}{{ if .Preview }} ({{ .Preview }}){{ end }}</li>
+            <li>Problem {{ .Number }}{{ if .Pages }} on pages {{ .Pages }}{{ end }}: {{ .Reason }}{{ if .Preview }} ({{ .Preview }}){{ end }}</li>
             {{ end }}
         </ul>
     </div>

@@ -51,6 +51,9 @@ type Taxonomy struct {
 type Extracted struct {
 	Problem models.Problem
 
+	// Pages is where it was read, such as "3-4", set when the PDF is read in chunks.
+	Pages string
+
 	// HasFigure is true when the problem depends on a diagram or image that the text cannot carry.
 	HasFigure bool
 	// AnswerSolved is true when the PDF held no answer and the model worked it out.
@@ -60,7 +63,8 @@ type Extracted struct {
 // Rejected is a problem the model read that cannot be saved as it is, so that the people checking the upload
 // can see that something was left out and why.
 type Rejected struct {
-	Number  int // its place in the PDF, from 1
+	Number  int    // its place among the problems read from the pages, from 1
+	Pages   string // the pages it was read from, set when the PDF is read in chunks
 	Reason  string
 	Preview string
 }
@@ -71,9 +75,19 @@ type Result struct {
 	Rejected []Rejected
 }
 
-// Extractor reads the problems of a PDF.
+// Scope tells the extractor which part of a longer document it has been given. The zero value means that the PDF
+// is the whole document.
+type Scope struct {
+	FirstPage int // of the pages the extractor is responsible for, in the whole document
+	OwnPages  int // how many pages that is
+	// Lookahead is true when one more page follows them, only so that a problem that begins on the last own page
+	// can be finished.
+	Lookahead bool
+}
+
+// Extractor reads the problems of a PDF, or of a few pages of one.
 type Extractor interface {
-	Extract(ctx context.Context, pdf []byte, taxonomy Taxonomy) (*Result, error)
+	Extract(ctx context.Context, pdf []byte, taxonomy Taxonomy, scope Scope) (*Result, error)
 }
 
 var (

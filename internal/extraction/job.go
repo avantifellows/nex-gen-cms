@@ -1,0 +1,325 @@
+package extraction
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"log"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/pdfcpu/pdfcpu/pkg/api"
+)
+
+const (
+	// PagesPerChunk is how many pages one reading is responsible for. One page took a minute or two to read with
+	// thinking, and a short reading shows progress sooner and loses less when it fails.
+	PagesPerChunk = 2
+
+	// MaxPages is the most pages one upload may have, which keeps one upload from costing too much.
+	MaxPages = 80
+
+	maxParallelChunks = 4
+	chunkTimeout      = 5 * time.Minute
+
+	// jobKeepFor is how long a finished job stays available. A job older than three times this is dropped even if
+	// it never finished.
+	jobKeepFor = time.Hour
+)
+
+// ChunkState is where the reading of one chunk is.
+type ChunkState int
+
+const (
+	ChunkPending ChunkState = iota
+	ChunkRunning
+	ChunkDone
+	ChunkFailed
+)
+
+// ChunkStatus is the progress of one chunk.
+type ChunkStatus struct {
+	Pages string
+	State ChunkState
+	Err   error // set when State is ChunkFailed
+}
+
+// JobInfo is what is known about the upload that a job reads.
+type JobInfo struct {
+	FileName  string
+	SizeBytes int64
+}
+
+// Snapshot is a job as it is at one moment, safe to read while the job goes on.
+type Snapshot struct {
+	ID         string
+	Info       JobInfo
+	TotalPages int
+	Chunks     []ChunkStatus // empty while the PDF is being cut into chunks
+	Finished   bool
+	// Err is set when the PDF could not be cut into chunks, so that no chunk was read at all.
+	Err      error
+	Problems []Extracted // set when Finished: the problems of all chunks that were read, in page order
+	Rejected []Rejected
+	Taxonomy Taxonomy
+}
+
+// ChunksFinished counts the chunks that have been read, successfully or not.
+func (s Snapshot) ChunksFinished() int {
+	finished := 0
+	for _, chunk := range s.Chunks {
+		if chunk.State == ChunkDone || chunk.State == ChunkFailed {
+			finished++
+		}
+	}
+	return finished
+}
+
+// FailedChunks lists the chunks that could not be read.
+func (s Snapshot) FailedChunks() []ChunkStatus {
+	var failed []ChunkStatus
+	for _, chunk := range s.Chunks {
+		if chunk.State == ChunkFailed {
+			failed = append(failed, chunk)
+		}
+	}
+	return failed
+}
+
+// Jobs reads uploaded PDFs in the background, a few pages at a time, and keeps the outcome for a while so that
+// the page can show progress. Jobs live in memory, so a restart of the server loses the ones in progress.
+type Jobs struct {
+	extractor Extractor
+
+	pagesPerChunk int
+	maxPages      int
+	parallel      int
+	chunkTimeout  time.Duration
+	keepFor       time.Duration
+	now           func() time.Time
+
+	mu   sync.Mutex
+	jobs map[string]*job
+}
+
+// NewJobs returns the jobs of an extractor.
+func NewJobs(extractor Extractor) *Jobs {
+	return &Jobs{
+		extractor: extractor, pagesPerChunk: PagesPerChunk, maxPages: MaxPages, parallel: maxParallelChunks,
+		chunkTimeout: chunkTimeout, keepFor: jobKeepFor, now: time.Now, jobs: map[string]*job{},
+	}
+}
+
+type job struct {
+	mu         sync.Mutex
+	id         string
+	owner      string
+	info       JobInfo
+	totalPages int
+	taxonomy   Taxonomy
+	created    time.Time
+	finishedAt time.Time
+	chunks     []ChunkStatus
+	results    []*Result
+	finished   bool
+	err        error
+	problems   []Extracted
+	rejected   []Rejected
+}
+
+// Start begins reading a PDF and returns the id of the job. It answers at once, and before anything is paid for,
+// when the file is not a PDF that can be opened or has too many pages.
+func (j *Jobs) Start(owner string, info JobInfo, pdf []byte, taxonomy Taxonomy) (string, error) {
+	total, err := countPages(pdf)
+	if err != nil {
+		return "", err
+	}
+	if total > j.maxPages {
+		return "", fmt.Errorf("%w: %d pages, the limit is %d", ErrTooManyPages, total, j.maxPages)
+	}
+
+	id, err := newJobID()
+	if err != nil {
+		return "", err
+	}
+	started := &job{id: id, owner: owner, info: info, totalPages: total, taxonomy: taxonomy, created: j.now()}
+
+	j.mu.Lock()
+	j.dropOldJobs()
+	j.jobs[id] = started
+	j.mu.Unlock()
+
+	go j.run(started, pdf)
+	return id, nil
+}
+
+// Get returns a job, only to the person who started it.
+func (j *Jobs) Get(id, owner string) (*Snapshot, bool) {
+	j.mu.Lock()
+	found, ok := j.jobs[id]
+	j.mu.Unlock()
+	if !ok || found.owner != owner {
+		return nil, false
+	}
+
+	found.mu.Lock()
+	defer found.mu.Unlock()
+	return &Snapshot{
+		ID: found.id, Info: found.info, TotalPages: found.totalPages,
+		Chunks: append([]ChunkStatus(nil), found.chunks...), Finished: found.finished, Err: found.err,
+		Problems: found.problems, Rejected: found.rejected, Taxonomy: found.taxonomy,
+	}, true
+}
+
+func (j *Jobs) dropOldJobs() {
+	now := j.now()
+	for id, old := range j.jobs {
+		old.mu.Lock()
+		expired := (old.finished && now.Sub(old.finishedAt) > j.keepFor) || now.Sub(old.created) > 3*j.keepFor
+		old.mu.Unlock()
+		if expired {
+			delete(j.jobs, id)
+		}
+	}
+}
+
+func (j *Jobs) run(running *job, pdf []byte) {
+	defer func() {
+		// a panic in a background goroutine would end the whole server
+		if recovered := recover(); recovered != nil {
+			log.Printf("bulk upload: reading job %s panicked: %v", running.id, recovered)
+			running.finish(fmt.Errorf("reading the PDF failed unexpectedly"), j.now())
+		}
+	}()
+
+	chunks, _, err := SplitPDF(pdf, j.pagesPerChunk, j.maxPages)
+	if err != nil {
+		log.Printf("bulk upload: cutting the PDF into chunks: %v", err)
+		running.finish(err, j.now())
+		return
+	}
+	running.setChunks(chunks)
+
+	var wait sync.WaitGroup
+	slots := make(chan struct{}, j.parallel)
+	for i := range chunks {
+		wait.Add(1)
+		slots <- struct{}{}
+		go func() {
+			defer wait.Done()
+			defer func() { <-slots }()
+			j.readChunk(running, chunks[i])
+		}()
+	}
+	wait.Wait()
+	running.finish(nil, j.now())
+}
+
+func (j *Jobs) readChunk(running *job, chunk Chunk) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			log.Printf("bulk upload: reading pages %s panicked: %v", chunk.Pages(), recovered)
+			running.chunkDone(chunk.Index, nil, fmt.Errorf("reading the pages failed unexpectedly"))
+		}
+	}()
+
+	running.chunkRunning(chunk.Index)
+	// the request that started the job has long been answered, so the reading has a time limit of its own
+	ctx, cancel := context.WithTimeout(context.Background(), j.chunkTimeout)
+	defer cancel()
+
+	result, err := j.extractor.Extract(ctx, chunk.PDF, running.taxonomy, chunk.Scope())
+	if err != nil {
+		log.Printf("bulk upload: reading pages %s: %v", chunk.Pages(), err)
+	}
+	running.chunkDone(chunk.Index, result, err)
+}
+
+func (r *job) setChunks(chunks []Chunk) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.chunks = make([]ChunkStatus, len(chunks))
+	r.results = make([]*Result, len(chunks))
+	for i, chunk := range chunks {
+		r.chunks[i] = ChunkStatus{Pages: chunk.Pages()}
+	}
+}
+
+func (r *job) chunkRunning(index int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.chunks[index].State = ChunkRunning
+}
+
+func (r *job) chunkDone(index int, result *Result, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err != nil {
+		r.chunks[index].State, r.chunks[index].Err = ChunkFailed, err
+		return
+	}
+	r.chunks[index].State = ChunkDone
+	r.results[index] = result
+}
+
+// finish merges what the chunks read, in page order, and marks the job as done. A problem whose question is the
+// same as one already read is dropped: the reading of each chunk is told to skip what began on another chunk's
+// pages, and this catches a model that did not.
+func (r *job) finish(err error, at time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	seen := map[string]bool{}
+	for i, result := range r.results {
+		if result == nil {
+			continue
+		}
+		pages := r.chunks[i].Pages
+		for _, problem := range result.Problems {
+			key := questionKey(problem)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			problem.Pages = pages
+			r.problems = append(r.problems, problem)
+		}
+		for _, rejected := range result.Rejected {
+			rejected.Pages = pages
+			r.rejected = append(r.rejected, rejected)
+		}
+	}
+	r.results = nil
+	r.err = err
+	r.finished = true
+	r.finishedAt = at
+}
+
+// questionKey is the question with its case, spacing and markup removed, so that the same question read twice is
+// found.
+func questionKey(problem Extracted) string {
+	if len(problem.Problem.LangVersions) == 0 {
+		return ""
+	}
+	question := strings.ToLower(string(problem.Problem.LangVersions[0].MetaData.Question))
+	return strings.Join(strings.Fields(strings.NewReplacer("<p>", " ", "</p>", " ", "<br>", " ").Replace(question)), " ")
+}
+
+func countPages(pdf []byte) (int, error) {
+	total, err := api.PageCount(bytes.NewReader(pdf), pdfConfig())
+	if err != nil || total < 1 {
+		return 0, fmt.Errorf("%w: %v", ErrUnreadablePDF, err)
+	}
+	return total, nil
+}
+
+func newJobID() (string, error) {
+	random := make([]byte, 16)
+	if _, err := rand.Read(random); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(random), nil
+}

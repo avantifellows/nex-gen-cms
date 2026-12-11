@@ -1,0 +1,253 @@
+package extraction
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"html/template"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/avantifellows/nex-gen-cms/internal/models"
+	"github.com/pdfcpu/pdfcpu/pkg/api"
+)
+
+// problemOn is a problem as an extractor returns it, with the given question.
+func problemOn(question string) Extracted {
+	return Extracted{Problem: models.Problem{
+		Subtype:      SubtypeIntegerType,
+		LangVersions: []models.LangVersion{{LangCode: "en", MetaData: models.ProbMetaData{Question: template.HTML(question)}}},
+	}}
+}
+
+// scriptedExtractor answers each chunk by the first page it is responsible for, and records what it was asked.
+type scriptedExtractor struct {
+	mu        sync.Mutex
+	scopes    []Scope
+	pages     [][]int
+	running   int
+	maxActive int
+	hold      time.Duration
+	answer    func(scope Scope) (*Result, error)
+}
+
+func (e *scriptedExtractor) Extract(_ context.Context, pdf []byte, _ Taxonomy, scope Scope) (*Result, error) {
+	e.mu.Lock()
+	e.running++
+	e.maxActive = max(e.maxActive, e.running)
+	e.scopes = append(e.scopes, scope)
+	dims, _ := api.PageDims(bytes.NewReader(pdf), pdfConfig())
+	var pages []int
+	for _, dim := range dims {
+		pages = append(pages, int(dim.Width)-100)
+	}
+	e.pages = append(e.pages, pages)
+	e.mu.Unlock()
+
+	time.Sleep(e.hold)
+
+	e.mu.Lock()
+	e.running--
+	e.mu.Unlock()
+	return e.answer(scope)
+}
+
+func waitUntilFinished(t *testing.T, jobs *Jobs, id, owner string) *Snapshot {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		snapshot, ok := jobs.Get(id, owner)
+		if !ok {
+			t.Fatalf("the job is gone")
+		}
+		if snapshot.Finished {
+			return snapshot
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("the job did not finish")
+	return nil
+}
+
+func TestJobReadsEveryChunkAndMergesInPageOrder(t *testing.T) {
+	extractor := &scriptedExtractor{hold: 20 * time.Millisecond, answer: func(scope Scope) (*Result, error) {
+		// a problem per own page, and the first chunk also had a problem that it could not use
+		result := &Result{}
+		for page := scope.FirstPage; page < scope.FirstPage+scope.OwnPages; page++ {
+			result.Problems = append(result.Problems, problemOn(fmt.Sprintf("<p>Question on page %d</p>", page)))
+		}
+		if scope.FirstPage == 1 {
+			result.Rejected = []Rejected{{Number: 2, Reason: "It has no answer."}}
+		}
+		return result, nil
+	}}
+	jobs := NewJobs(extractor)
+	taxonomy := Taxonomy{Topics: []Option{{ID: 1, Name: "T"}}}
+
+	id, err := jobs.Start("a@x.org", JobInfo{FileName: "paper.pdf", SizeBytes: 123}, makePDF(7), taxonomy)
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	snapshot := waitUntilFinished(t, jobs, id, "a@x.org")
+
+	if snapshot.Err != nil || snapshot.TotalPages != 7 || len(snapshot.Chunks) != 4 || snapshot.ChunksFinished() != 4 {
+		t.Fatalf("snapshot = %+v", snapshot)
+	}
+	if snapshot.Info.FileName != "paper.pdf" || !slices.Equal(snapshot.Taxonomy.Topics, taxonomy.Topics) {
+		t.Errorf("info and taxonomy should be kept: %+v", snapshot)
+	}
+	var questions, pages []string
+	for _, problem := range snapshot.Problems {
+		questions = append(questions, string(problem.Problem.LangVersions[0].MetaData.Question))
+		pages = append(pages, problem.Pages)
+	}
+	wantQuestions := []string{}
+	for page := 1; page <= 7; page++ {
+		wantQuestions = append(wantQuestions, fmt.Sprintf("<p>Question on page %d</p>", page))
+	}
+	if !slices.Equal(questions, wantQuestions) {
+		t.Errorf("questions = %v, want page order", questions)
+	}
+	if !slices.Equal(pages, []string{"1-2", "1-2", "3-4", "3-4", "5-6", "5-6", "7"}) {
+		t.Errorf("the pages of the problems = %v", pages)
+	}
+	if len(snapshot.Rejected) != 1 || snapshot.Rejected[0].Pages != "1-2" || snapshot.Rejected[0].Reason != "It has no answer." {
+		t.Errorf("rejected = %+v", snapshot.Rejected)
+	}
+
+	// each chunk was given its own pages and one page after them, and told which were which
+	byFirstPage := map[int][]int{}
+	for i, scope := range extractor.scopes {
+		byFirstPage[scope.FirstPage] = extractor.pages[i]
+	}
+	if !slices.Equal(byFirstPage[1], []int{1, 2, 3}) || !slices.Equal(byFirstPage[7], []int{7}) {
+		t.Errorf("pages given to the chunks = %v", byFirstPage)
+	}
+}
+
+func TestJobKeepsWhatWasReadWhenAChunkFails(t *testing.T) {
+	broken := errors.New("provider down")
+	extractor := &scriptedExtractor{answer: func(scope Scope) (*Result, error) {
+		if scope.FirstPage == 3 {
+			return nil, broken
+		}
+		return &Result{Problems: []Extracted{problemOn(fmt.Sprintf("<p>From %d</p>", scope.FirstPage))}}, nil
+	}}
+	jobs := NewJobs(extractor)
+
+	id, err := jobs.Start("a@x.org", JobInfo{FileName: "paper.pdf"}, makePDF(6), Taxonomy{})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	snapshot := waitUntilFinished(t, jobs, id, "a@x.org")
+
+	if len(snapshot.Problems) != 2 || snapshot.ChunksFinished() != 3 {
+		t.Fatalf("problems = %d, finished chunks = %d", len(snapshot.Problems), snapshot.ChunksFinished())
+	}
+	failed := snapshot.FailedChunks()
+	if len(failed) != 1 || failed[0].Pages != "3-4" || !errors.Is(failed[0].Err, broken) {
+		t.Errorf("failed chunks = %+v", failed)
+	}
+}
+
+// A model that reads a problem that began on another chunk's pages must not make it appear twice.
+func TestJobDropsAProblemThatWasReadTwice(t *testing.T) {
+	extractor := &scriptedExtractor{answer: func(scope Scope) (*Result, error) {
+		return &Result{Problems: []Extracted{
+			problemOn("<p>Same   question\n here</p>"), problemOn(fmt.Sprintf("<p>Only on %d</p>", scope.FirstPage)),
+		}}, nil
+	}}
+	jobs := NewJobs(extractor)
+
+	id, _ := jobs.Start("a@x.org", JobInfo{}, makePDF(4), Taxonomy{})
+	snapshot := waitUntilFinished(t, jobs, id, "a@x.org")
+
+	if len(snapshot.Problems) != 3 {
+		t.Errorf("got %d problems, want the shared one once and one from each chunk", len(snapshot.Problems))
+	}
+	if snapshot.Problems[0].Pages != "1-2" {
+		t.Errorf("the shared problem belongs to the first chunk that read it: %q", snapshot.Problems[0].Pages)
+	}
+}
+
+func TestJobNeverReadsMoreChunksAtOnceThanAllowed(t *testing.T) {
+	extractor := &scriptedExtractor{hold: 30 * time.Millisecond, answer: func(Scope) (*Result, error) { return &Result{}, nil }}
+	jobs := NewJobs(extractor)
+	jobs.parallel = 2
+
+	id, _ := jobs.Start("a@x.org", JobInfo{}, makePDF(12), Taxonomy{}) // 6 chunks
+	waitUntilFinished(t, jobs, id, "a@x.org")
+
+	if extractor.maxActive != 2 || len(extractor.scopes) != 6 {
+		t.Errorf("at most %d at once over %d chunks, want 2 over 6", extractor.maxActive, len(extractor.scopes))
+	}
+}
+
+// A bug in one reading must not end the server, which a panic in a goroutine would.
+func TestJobSurvivesAPanicInAReading(t *testing.T) {
+	extractor := &scriptedExtractor{answer: func(scope Scope) (*Result, error) {
+		if scope.FirstPage == 1 {
+			panic("boom")
+		}
+		return &Result{Problems: []Extracted{problemOn("<p>ok</p>")}}, nil
+	}}
+	jobs := NewJobs(extractor)
+
+	id, _ := jobs.Start("a@x.org", JobInfo{}, makePDF(4), Taxonomy{})
+	snapshot := waitUntilFinished(t, jobs, id, "a@x.org")
+
+	if len(snapshot.FailedChunks()) != 1 || len(snapshot.Problems) != 1 {
+		t.Errorf("failed = %+v, problems = %d", snapshot.FailedChunks(), len(snapshot.Problems))
+	}
+}
+
+func TestJobStartRefusesBeforeAnythingIsRead(t *testing.T) {
+	extractor := &scriptedExtractor{answer: func(Scope) (*Result, error) { return &Result{}, nil }}
+	jobs := NewJobs(extractor)
+	jobs.maxPages = 3
+
+	if _, err := jobs.Start("a@x.org", JobInfo{}, makePDF(4), Taxonomy{}); !errors.Is(err, ErrTooManyPages) {
+		t.Errorf("too many pages: err = %v", err)
+	}
+	if _, err := jobs.Start("a@x.org", JobInfo{}, []byte("%PDF-1.7 broken"), Taxonomy{}); !errors.Is(err, ErrUnreadablePDF) {
+		t.Errorf("unreadable: err = %v", err)
+	}
+	if len(extractor.scopes) != 0 {
+		t.Errorf("nothing should have been sent to the model: %d readings", len(extractor.scopes))
+	}
+}
+
+// Only the person who uploaded a PDF can ask about it, and an unknown id gives nothing.
+func TestJobIsOnlyForItsOwner(t *testing.T) {
+	jobs := NewJobs(&scriptedExtractor{answer: func(Scope) (*Result, error) { return &Result{}, nil }})
+	id, _ := jobs.Start("a@x.org", JobInfo{}, makePDF(1), Taxonomy{})
+	waitUntilFinished(t, jobs, id, "a@x.org")
+
+	if _, ok := jobs.Get(id, "b@x.org"); ok {
+		t.Errorf("another person got the job")
+	}
+	if _, ok := jobs.Get("nothing", "a@x.org"); ok {
+		t.Errorf("an unknown id gave a job")
+	}
+}
+
+func TestJobsAreDroppedWhenOld(t *testing.T) {
+	now := time.Now()
+	jobs := NewJobs(&scriptedExtractor{answer: func(Scope) (*Result, error) { return &Result{}, nil }})
+	jobs.now = func() time.Time { return now }
+
+	oldID, _ := jobs.Start("a@x.org", JobInfo{}, makePDF(1), Taxonomy{})
+	waitUntilFinished(t, jobs, oldID, "a@x.org")
+	now = now.Add(2 * time.Hour)
+	newID, _ := jobs.Start("a@x.org", JobInfo{}, makePDF(1), Taxonomy{})
+
+	if _, ok := jobs.Get(oldID, "a@x.org"); ok {
+		t.Errorf("a job finished two hours ago should be gone")
+	}
+	if _, ok := jobs.Get(newID, "a@x.org"); !ok {
+		t.Errorf("the new job should be there")
+	}
+}

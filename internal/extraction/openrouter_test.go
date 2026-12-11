@@ -104,7 +104,7 @@ func TestRequestHoldsThePDFAndOnlyTheChapterChoices(t *testing.T) {
 	extractor, sent := extractorReturning(t, answerWith(t))
 	pdf := []byte("%PDF-1.7 some bytes")
 
-	if _, err := extractor.Extract(context.Background(), pdf, testTaxonomy); err != nil {
+	if _, err := extractor.Extract(context.Background(), pdf, testTaxonomy, Scope{}); err != nil {
 		t.Fatalf("extract: %v", err)
 	}
 
@@ -148,7 +148,7 @@ func TestRequestHoldsThePDFAndOnlyTheChapterChoices(t *testing.T) {
 func TestRequestForAChapterWithoutTopicsHasNoIdLimit(t *testing.T) {
 	extractor, sent := extractorReturning(t, answerWith(t))
 
-	if _, err := extractor.Extract(context.Background(), []byte("%PDF-"), Taxonomy{}); err != nil {
+	if _, err := extractor.Extract(context.Background(), []byte("%PDF-"), Taxonomy{}, Scope{}); err != nil {
 		t.Fatalf("extract: %v", err)
 	}
 
@@ -185,7 +185,7 @@ func TestExtractBuildsEveryKindOfProblem(t *testing.T) {
 		validSingleChoice(),
 	))
 
-	result, err := extractor.Extract(context.Background(), []byte("%PDF-"), testTaxonomy)
+	result, err := extractor.Extract(context.Background(), []byte("%PDF-"), testTaxonomy, Scope{})
 
 	if err != nil {
 		t.Fatalf("extract: %v", err)
@@ -238,7 +238,7 @@ func TestExtractNeverKeepsMarkup(t *testing.T) {
 	problem.Solution = "<b>bold</b>"
 	extractor, _ := extractorReturning(t, answerWith(t, problem))
 
-	result, err := extractor.Extract(context.Background(), []byte("%PDF-"), testTaxonomy)
+	result, err := extractor.Extract(context.Background(), []byte("%PDF-"), testTaxonomy, Scope{})
 
 	if err != nil || len(result.Problems) != 1 {
 		t.Fatalf("extract: %v, %+v", err, result)
@@ -292,7 +292,7 @@ func TestExtractRejectsWhatCannotBeSaved(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			extractor, _ := extractorReturning(t, answerWith(t, validSingleChoice(), test.problem))
 
-			result, err := extractor.Extract(context.Background(), []byte("%PDF-"), testTaxonomy)
+			result, err := extractor.Extract(context.Background(), []byte("%PDF-"), testTaxonomy, Scope{})
 
 			if err != nil {
 				t.Fatalf("extract: %v", err)
@@ -315,7 +315,7 @@ func TestExtractDropsTopicAndSkillIdsThatDoNotExist(t *testing.T) {
 	problem.SkillIDs = []int{77}
 	extractor, _ := extractorReturning(t, answerWith(t, problem))
 
-	result, err := extractor.Extract(context.Background(), []byte("%PDF-"), testTaxonomy)
+	result, err := extractor.Extract(context.Background(), []byte("%PDF-"), testTaxonomy, Scope{})
 
 	if err != nil || len(result.Problems) != 1 {
 		t.Fatalf("extract: %v, %+v", err, result)
@@ -328,7 +328,7 @@ func TestExtractDropsTopicAndSkillIdsThatDoNotExist(t *testing.T) {
 func TestExtractWithNoProblemsIsNotAnError(t *testing.T) {
 	extractor, _ := extractorReturning(t, answerWith(t))
 
-	result, err := extractor.Extract(context.Background(), []byte("%PDF-"), testTaxonomy)
+	result, err := extractor.Extract(context.Background(), []byte("%PDF-"), testTaxonomy, Scope{})
 
 	if err != nil || len(result.Problems) != 0 || len(result.Rejected) != 0 {
 		t.Errorf("got %+v, %v; want an empty result", result, err)
@@ -364,7 +364,7 @@ func TestExtractReportsWhyReadingFailed(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			extractor, _ := extractorReturning(t, test.reply)
 
-			result, err := extractor.Extract(context.Background(), []byte("%PDF-"), testTaxonomy)
+			result, err := extractor.Extract(context.Background(), []byte("%PDF-"), testTaxonomy, Scope{})
 
 			if result != nil || !test.check(err) {
 				t.Errorf("got %+v, %v", result, err)
@@ -378,7 +378,7 @@ func TestExtractReadsAnAnswerInACodeFence(t *testing.T) {
 	encoded, _ := json.Marshal(output{Problems: []problemOutput{validSingleChoice()}})
 	extractor, _ := extractorReturning(t, replyWith(t, "stop", "```json\n"+string(encoded)+"\n```"))
 
-	result, err := extractor.Extract(context.Background(), []byte("%PDF-"), testTaxonomy)
+	result, err := extractor.Extract(context.Background(), []byte("%PDF-"), testTaxonomy, Scope{})
 
 	if err != nil || len(result.Problems) != 1 {
 		t.Errorf("got %+v, %v; want 1 problem", result, err)
@@ -391,7 +391,7 @@ func TestExtractStopsWhenTheContextEnds(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	if _, err := extractor.Extract(ctx, []byte("%PDF-"), testTaxonomy); !errors.Is(err, context.Canceled) {
+	if _, err := extractor.Extract(ctx, []byte("%PDF-"), testTaxonomy, Scope{}); !errors.Is(err, context.Canceled) {
 		t.Errorf("got %v, want a cancelled context", err)
 	}
 }
@@ -420,7 +420,7 @@ func TestNewOpenRouterExtractorNeedsAKey(t *testing.T) {
 func TestExtractDoesNotAskAgainForOtherErrors(t *testing.T) {
 	extractor, sent := extractorReturning(t, reply{http.StatusBadRequest, `{"error":{"message":"PDF could not be parsed"}}`})
 
-	_, err := extractor.Extract(context.Background(), []byte("%PDF-"), testTaxonomy)
+	_, err := extractor.Extract(context.Background(), []byte("%PDF-"), testTaxonomy, Scope{})
 
 	if err == nil || !strings.Contains(err.Error(), "400") || sent.body == "" {
 		t.Errorf("got %v", err)
@@ -451,7 +451,7 @@ func TestExtractReadsABareListOfProblems(t *testing.T) {
 	encoded, _ := json.Marshal([]problemOutput{validSingleChoice(), validSingleChoice()})
 	extractor, _ := extractorReturning(t, replyWith(t, "stop", string(encoded)))
 
-	result, err := extractor.Extract(context.Background(), []byte("%PDF-"), testTaxonomy)
+	result, err := extractor.Extract(context.Background(), []byte("%PDF-"), testTaxonomy, Scope{})
 
 	if err != nil || len(result.Problems) != 2 {
 		t.Errorf("got %+v, %v; want 2 problems", result, err)
@@ -533,6 +533,39 @@ func TestSchemaFieldOrderPutsTheWorkingBeforeTheAnswers(t *testing.T) {
 	for _, key := range []string{"question", "options", "answer_source", "solution", "answers", "has_figure"} {
 		if !strings.Contains(schema, `"`+key+`"`) {
 			t.Errorf("%s is not in the schema", key)
+		}
+	}
+}
+
+// A chunk of a longer document is told which pages are its own, so that every problem is read once.
+func TestUserPromptTellsTheChunkWhichPagesAreItsOwn(t *testing.T) {
+	tests := []struct {
+		name  string
+		scope Scope
+		want  []string
+		not   []string
+	}{
+		{"the whole document", Scope{}, nil, []string{"part of a longer document"}},
+		{"the first chunk", Scope{FirstPage: 1, OwnPages: 2, Lookahead: true},
+			[]string{"first 2 page(s) are pages 1 to 2", "page 3 of the document", "Do not extract any problem that begins on that page"},
+			[]string{"end of a problem that began on the page before"}},
+		{"a middle chunk", Scope{FirstPage: 5, OwnPages: 2, Lookahead: true},
+			[]string{"pages 5 to 6", "page 7 of the document", "end of a problem that began on the page before"}, nil},
+		{"the last chunk", Scope{FirstPage: 9, OwnPages: 1},
+			[]string{"pages 9 to 9", "end of a problem that began on the page before"},
+			[]string{"is only there so that you can finish"}},
+	}
+	for _, test := range tests {
+		prompt := userPrompt(testTaxonomy, test.scope)
+		for _, want := range test.want {
+			if !strings.Contains(prompt, want) {
+				t.Errorf("%s: the prompt is missing %q:\n%s", test.name, want, prompt)
+			}
+		}
+		for _, not := range test.not {
+			if strings.Contains(prompt, not) {
+				t.Errorf("%s: the prompt should not say %q", test.name, not)
+			}
 		}
 	}
 }

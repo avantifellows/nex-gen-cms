@@ -220,14 +220,12 @@ server {
     gzip on;
     gzip_types text/plain text/css application/json application/javascript text/xml application/xml application/xml+rss text/javascript;
 
-    # Bulk upload: the model can take minutes to read the PDF before answering, and nginx would otherwise give
-    # up on the app after 60 seconds. The app takes a PDF of up to 20 MB (21 MB with the form around it) and
-    # answers a bigger one with a message the page shows. client_max_body_size is set above that on purpose: if
-    # nginx refused first, it would send its own error page, which the page does not show.
+    # Bulk upload: the app takes a PDF of up to 20 MB (21 MB with the form around it) and answers a bigger one
+    # with a message the page shows. client_max_body_size is set above that on purpose: nginx would otherwise
+    # refuse anything over 1 MB, and its own error page is not one the page shows. The reading of the PDF goes on
+    # in the background, so this request itself is short and needs no longer timeout.
     location = /chapter/bulk-upload {
         client_max_body_size 25m;
-        proxy_read_timeout 600s;
-        proxy_send_timeout 600s;
         proxy_pass http://127.0.0.1:8080;
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;
@@ -265,14 +263,12 @@ server {
         root /var/www/html;
     }
 
-    # Bulk upload: the model can take minutes to read the PDF before answering, and nginx would otherwise give
-    # up on the app after 60 seconds. The app takes a PDF of up to 20 MB (21 MB with the form around it) and
-    # answers a bigger one with a message the page shows. client_max_body_size is set above that on purpose: if
-    # nginx refused first, it would send its own error page, which the page does not show.
+    # Bulk upload: the app takes a PDF of up to 20 MB (21 MB with the form around it) and answers a bigger one
+    # with a message the page shows. client_max_body_size is set above that on purpose: nginx would otherwise
+    # refuse anything over 1 MB, and its own error page is not one the page shows. The reading of the PDF goes on
+    # in the background, so this request itself is short and needs no longer timeout.
     location = /chapter/bulk-upload {
         client_max_body_size 25m;
-        proxy_read_timeout 600s;
-        proxy_send_timeout 600s;
         proxy_pass http://127.0.0.1:8080;
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;
@@ -371,14 +367,12 @@ server {
     gzip on;
     gzip_types text/plain text/css application/json application/javascript text/xml application/xml application/xml+rss text/javascript;
 
-    # Bulk upload: the model can take minutes to read the PDF before answering, and nginx would otherwise give
-    # up on the app after 60 seconds. The app takes a PDF of up to 20 MB (21 MB with the form around it) and
-    # answers a bigger one with a message the page shows. client_max_body_size is set above that on purpose: if
-    # nginx refused first, it would send its own error page, which the page does not show.
+    # Bulk upload: the app takes a PDF of up to 20 MB (21 MB with the form around it) and answers a bigger one
+    # with a message the page shows. client_max_body_size is set above that on purpose: nginx would otherwise
+    # refuse anything over 1 MB, and its own error page is not one the page shows. The reading of the PDF goes on
+    # in the background, so this request itself is short and needs no longer timeout.
     location = /chapter/bulk-upload {
         client_max_body_size 25m;
-        proxy_read_timeout 600s;
-        proxy_send_timeout 600s;
         proxy_pass http://127.0.0.1:8080;
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;
