@@ -41,8 +41,9 @@ const (
 	// bulkUploadMemoryBytes is how much of the upload is parsed in memory; the rest of a large file goes to disk.
 	bulkUploadMemoryBytes = 1 << 20
 
-	// bulkExtractTimeout is how long one upload waits for the model to read its PDF.
-	bulkExtractTimeout = 5 * time.Minute
+	// bulkExtractTimeout is how long one upload waits for the model to read its PDF. nginx waits 10 minutes
+	// as well (terraform/user-data.sh), so the two are changed together.
+	bulkExtractTimeout = 10 * time.Minute
 
 	// bulkUploadResultHeader marks the answers that the form shows even when their status is an error.
 	bulkUploadResultHeader = "X-Bulk-Upload-Result"

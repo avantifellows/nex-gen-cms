@@ -130,12 +130,14 @@ func TestRequestHoldsThePDFAndOnlyTheChapterChoices(t *testing.T) {
 		`"enum":["easy","medium","hard"]`,
 		// only providers that enforce the schema may serve the request
 		`"require_parameters":true`,
-		// no thinking before answering: it made a one page PDF take minutes
-		`"reasoning":{"enabled":false}`,
 	} {
 		if !strings.Contains(request, want) {
 			t.Errorf("the request is missing %q", want)
 		}
+	}
+	// reasoning is left to the model: switched off, it reasoned inside the question text instead
+	if strings.Contains(request, `"reasoning"`) {
+		t.Errorf("the request should not set reasoning")
 	}
 	if strings.Index(request, `"role":"system"`) > strings.Index(request, `"type":"file"`) ||
 		strings.Index(request, `"type":"file"`) > strings.Index(request, "Extract every problem") {
@@ -414,34 +416,6 @@ func TestNewOpenRouterExtractorNeedsAKey(t *testing.T) {
 	}
 }
 
-// A model that cannot run without reasoning refuses the request; it is then sent again without that setting.
-func TestExtractAsksAgainWhenTheModelNeedsReasoning(t *testing.T) {
-	var bodies []string
-	good := answerWith(t, validSingleChoice())
-	server := httptest.NewServer(http.HandlerFunc(func(responseWriter http.ResponseWriter, request *http.Request) {
-		body, _ := io.ReadAll(request.Body)
-		bodies = append(bodies, string(body))
-		if strings.Contains(string(body), `"reasoning"`) {
-			responseWriter.WriteHeader(http.StatusBadRequest)
-			_, _ = responseWriter.Write([]byte(`{"error":{"message":"Reasoning is mandatory for this endpoint and cannot be disabled"}}`))
-			return
-		}
-		responseWriter.WriteHeader(good.status)
-		_, _ = responseWriter.Write([]byte(good.body))
-	}))
-	t.Cleanup(server.Close)
-	extractor := &OpenRouterExtractor{apiKey: "k", model: DefaultModel, baseURL: server.URL, client: server.Client()}
-
-	result, err := extractor.Extract(context.Background(), []byte("%PDF-"), testTaxonomy)
-
-	if err != nil || len(result.Problems) != 1 {
-		t.Fatalf("got %+v, %v; want 1 problem", result, err)
-	}
-	if len(bodies) != 2 || strings.Contains(bodies[1], `"reasoning"`) {
-		t.Errorf("the second request should leave reasoning alone: %d requests", len(bodies))
-	}
-}
-
 // Any other 400 is a real error and is not asked again.
 func TestExtractDoesNotAskAgainForOtherErrors(t *testing.T) {
 	extractor, sent := extractorReturning(t, reply{http.StatusBadRequest, `{"error":{"message":"PDF could not be parsed"}}`})
@@ -533,5 +507,32 @@ func TestDollarMathBecomesParenthesisMath(t *testing.T) {
 	}
 	if got := textToHTML(`Find $m_4$.`); got != `<p>Find \(m_4\).</p>` {
 		t.Errorf("a question in dollars = %q", got)
+	}
+}
+
+// The model writes the fields in the order of the schema, so the question comes before the options, and the
+// working ("solution") before the answers that must follow from it. A Go map would sort them alphabetically.
+func TestSchemaFieldOrderPutsTheWorkingBeforeTheAnswers(t *testing.T) {
+	encoded, err := json.Marshal(outputSchema(testTaxonomy))
+	if err != nil {
+		t.Fatalf("encode schema: %v", err)
+	}
+	schema := string(encoded)
+
+	order := []string{`"question":`, `"subtype":`, `"options":`, `"answer_source":`, `"solution":`, `"answers":`,
+		`"difficulty":`, `"topic_ids":`, `"skill_ids":`}
+	previous := -1
+	for _, key := range order {
+		at := strings.Index(schema, key)
+		if at < 0 || at < previous {
+			t.Fatalf("%s is missing or out of order in the schema: %s", key, schema)
+		}
+		previous = at
+	}
+	// everything that is written is also required, or the model may leave it out
+	for _, key := range []string{"question", "options", "answer_source", "solution", "answers", "has_figure"} {
+		if !strings.Contains(schema, `"`+key+`"`) {
+			t.Errorf("%s is not in the schema", key)
+		}
 	}
 }

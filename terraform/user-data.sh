@@ -220,6 +220,25 @@ server {
     gzip on;
     gzip_types text/plain text/css application/json application/javascript text/xml application/xml application/xml+rss text/javascript;
 
+    # Bulk upload: the model can take minutes to read the PDF before answering, and nginx would otherwise give
+    # up on the app after 60 seconds. The app takes a PDF of up to 20 MB (21 MB with the form around it) and
+    # answers a bigger one with a message the page shows. client_max_body_size is set above that on purpose: if
+    # nginx refused first, it would send its own error page, which the page does not show.
+    location = /chapter/bulk-upload {
+        client_max_body_size 25m;
+        proxy_read_timeout 600s;
+        proxy_send_timeout 600s;
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_http_version 1.1;
+        proxy_intercept_errors on;
+    }
+
     # Proxy to the Go application
     location / {
         proxy_pass http://127.0.0.1:8080;
@@ -244,6 +263,25 @@ server {
     # Allow Let's Encrypt challenges
     location /.well-known/acme-challenge/ {
         root /var/www/html;
+    }
+
+    # Bulk upload: the model can take minutes to read the PDF before answering, and nginx would otherwise give
+    # up on the app after 60 seconds. The app takes a PDF of up to 20 MB (21 MB with the form around it) and
+    # answers a bigger one with a message the page shows. client_max_body_size is set above that on purpose: if
+    # nginx refused first, it would send its own error page, which the page does not show.
+    location = /chapter/bulk-upload {
+        client_max_body_size 25m;
+        proxy_read_timeout 600s;
+        proxy_send_timeout 600s;
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_http_version 1.1;
+        proxy_intercept_errors on;
     }
 
     # Proxy to the Go application (HTTP-only until SSL is set up)
@@ -332,6 +370,25 @@ server {
     # Gzip compression
     gzip on;
     gzip_types text/plain text/css application/json application/javascript text/xml application/xml application/xml+rss text/javascript;
+
+    # Bulk upload: the model can take minutes to read the PDF before answering, and nginx would otherwise give
+    # up on the app after 60 seconds. The app takes a PDF of up to 20 MB (21 MB with the form around it) and
+    # answers a bigger one with a message the page shows. client_max_body_size is set above that on purpose: if
+    # nginx refused first, it would send its own error page, which the page does not show.
+    location = /chapter/bulk-upload {
+        client_max_body_size 25m;
+        proxy_read_timeout 600s;
+        proxy_send_timeout 600s;
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_http_version 1.1;
+        proxy_intercept_errors on;
+    }
 
     # Proxy to the Go application
     location / {
