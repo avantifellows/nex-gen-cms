@@ -76,8 +76,8 @@ variable "cms_service_token" {
   sensitive   = true
 }
 
-variable "anthropic_api_key" {
-  description = "Anthropic API key used to read PDFs on the Bulk Upload screen; empty turns PDF reading off"
+variable "openrouter_api_key" {
+  description = "OpenRouter API key used to read PDFs on the Bulk Upload screen; empty turns PDF reading off"
   type        = string
   sensitive   = true
   default     = ""

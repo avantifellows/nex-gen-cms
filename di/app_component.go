@@ -91,7 +91,7 @@ func NewAppComponent() (*AppComponent, error) {
 	testsHandler := handlers.NewTestsHandler(testsService, subjectsService, problemsService, testRulesService,
 		curriculumsService, gradesService, examsService, pdfStore)
 	problemsHandler := handlers.NewProblemsHandler(problemsService, skillsService, subjectsService, topicsService,
-		chaptersService, tagsService, extraction.NewClaudeExtractor())
+		chaptersService, tagsService, extraction.NewOpenRouterExtractor())
 	tagsHandler := handlers.NewTagsHandler(tagsService)
 	examsHandler := handlers.NewExamsHandler(examsService)
 

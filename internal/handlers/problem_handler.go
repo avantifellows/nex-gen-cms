@@ -62,7 +62,7 @@ type ProblemsHandler struct {
 	topicsService   *services.Service[models.Topic]
 	chaptersService *services.Service[models.Chapter]
 	tagsService     *services.Service[models.Tag]
-	// extractor reads the PDFs of the bulk upload; nil when no ANTHROPIC_API_KEY is set
+	// extractor reads the PDFs of the bulk upload; nil when no OPENROUTER_API_KEY is set
 	extractor extraction.Extractor
 }
 

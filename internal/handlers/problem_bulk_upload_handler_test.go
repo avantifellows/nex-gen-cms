@@ -45,7 +45,7 @@ func pdfBytes(size int) []byte {
 	return content
 }
 
-// fakeExtractor stands in for Claude: it returns a ready result, and keeps what it was asked to read.
+// fakeExtractor stands in for the model: it returns a ready result, and keeps what it was asked to read.
 type fakeExtractor struct {
 	result   *extraction.Result
 	err      error
@@ -69,13 +69,12 @@ func oneProblem() *extraction.Result {
 }
 
 // extracted is a problem as the extractor returns it, with the preview and answers a test cares about.
-func extracted(subtype, difficulty, preview string, answers []string, topicIDs, skillIDs []int16) extraction.Extracted {
+func extracted(subtype, difficulty, question string, answers []string, topicIDs, skillIDs []int16) extraction.Extracted {
 	return extraction.Extracted{
 		Problem: models.Problem{
 			Subtype: subtype, DifficultyLevel: difficulty, TopicIDs: topicIDs, SkillIDs: skillIDs,
-			LangVersions: []models.LangVersion{{LangCode: "en", MetaData: models.ProbMetaData{Answers: answers}}},
+			LangVersions: []models.LangVersion{{LangCode: "en", MetaData: models.ProbMetaData{Question: template.HTML(question), Answers: answers}}},
 		},
-		Preview: preview,
 	}
 }
 
@@ -243,7 +242,7 @@ func TestBulkUploadRejectsWhatIsNotAPDFUpload(t *testing.T) {
 			if recorder.Header().Get(bulkUploadResultHeader) == "" {
 				t.Errorf("the error answer is missing the %s header", bulkUploadResultHeader)
 			}
-			// a file that fails a check is never sent to Claude, which costs money
+			// a file that fails a check is never sent to the model, which costs money
 			if extractor.calls != 0 {
 				t.Errorf("the extractor was called %d times for a rejected upload", extractor.calls)
 			}
@@ -251,13 +250,19 @@ func TestBulkUploadRejectsWhatIsNotAPDFUpload(t *testing.T) {
 	}
 }
 
-// What a valid upload sends to Claude, and what comes back to the screen.
+// What a valid upload sends to the model, and what comes back to the screen.
 func TestBulkUploadReadsThePDFWithTheChaptersTopicsAndSkills(t *testing.T) {
-	figureProblem := extracted(extraction.SubtypeNumericalAnswer, "hard", "Find g <b>here</b>.", []string{"9.78", "9.83"}, nil, nil)
+	figureProblem := extracted(extraction.SubtypeNumericalAnswer, "hard", "<p>Find g in m/s&lt;sup&gt;.</p>", []string{"9.78", "9.83"}, nil, nil)
 	figureProblem.HasFigure, figureProblem.AnswerSolved = true, true
+	// a long question with maths, as the extraction package returns it: escaped HTML
+	longQuestion := "<p>Four particles of mass \\(m_1 = 2m\\), \\(m_2 = 4m\\), \\(m_3 = m\\) and \\(m_4\\) are placed at four " +
+		"corners of a square of side a. Find the position of the centre of mass of the system.</p>"
+	choice := extracted(extraction.SubtypeMCQMultipleAnswer, "medium", longQuestion, []string{"1", "3"}, []int16{12, 13}, []int16{4})
+	choice.Problem.LangVersions[0].MetaData.Options = []template.HTML{"Newton", "Joule", "Watt"}
+	choice.Problem.LangVersions[0].MetaData.Solutions = []models.Solution{{Type: "text", Value: "<p>Use the formula.</p>"}}
 	extractor := &fakeExtractor{result: &extraction.Result{
 		Problems: []extraction.Extracted{
-			extracted(extraction.SubtypeMCQSingleAnswer, "medium", "What is the SI unit of force?", []string{"1"}, []int16{12, 13}, []int16{4}),
+			choice,
 			figureProblem,
 		},
 		Rejected: []extraction.Rejected{{Number: 3, Reason: "It has no answer.", Preview: "Which one?"}},
@@ -286,11 +291,22 @@ func TestBulkUploadReadsThePDFWithTheChaptersTopicsAndSkills(t *testing.T) {
 		"Nothing has been saved yet.",
 		"KIN - Kinematics, DYN - Dynamics", // topics by name, in order
 		"Conceptual",
-		"9.78, 9.83",
+		"9.78 to 9.83", // a range answer
 		"solved by AI",
 		">figure<",
-		// the text of a question is data: it is escaped, never shown as markup
-		"Find g &lt;b&gt;here&lt;/b&gt;.",
+		// the whole question is shown, not the start of it, with its maths left for MathJax to typeset
+		`\(m_1 = 2m\)`,
+		"Find the position of the centre of mass of the system.",
+		// options with their letters, and the answer as letters
+		"A.</span> Newton",
+		// the letters are the only numbering: a numbered list would show "1. A. Newton"
+		`<ul class="list-none`,
+		"C.</span> Watt",
+		"<span class=\"font-medium\">Answer:</span> A, C",
+		"<summary", "Use the formula.",
+		// the question is already escaped by the extraction package; the page shows it as it is, once
+		"Find g in m/s&lt;sup&gt;.",
+		`data-mathjax="true"`,
 		`id="bulk-upload-rejected"`,
 		"1 problem could not be used",
 		"Problem 3 in the PDF: It has no answer. (Which one?)",
@@ -299,8 +315,11 @@ func TestBulkUploadReadsThePDFWithTheChaptersTopicsAndSkills(t *testing.T) {
 			t.Errorf("the result is missing %q: %s", want, body)
 		}
 	}
-	if strings.Contains(body, "<b>here</b>") {
-		t.Errorf("a question must not be shown as markup: %s", body)
+	if strings.Contains(body, "&amp;lt;") {
+		t.Errorf("a question must not be escaped twice: %s", body)
+	}
+	if strings.Contains(body, "…") {
+		t.Errorf("a question must not be cut short: %s", body)
 	}
 }
 
@@ -318,12 +337,12 @@ func TestBulkUploadOfAPDFWithNoProblems(t *testing.T) {
 	}
 }
 
-// A server with no ANTHROPIC_API_KEY still runs, and tells the user why a PDF cannot be read.
+// A server with no OPENROUTER_API_KEY still runs, and tells the user why a PDF cannot be read.
 func TestBulkUploadWithoutAnExtractorSaysItIsNotSetUp(t *testing.T) {
 	recorder := postBulkUploadTo(t, newBulkUploadTestHandler(t, nil, false), validBulkUploadFields(),
 		&bulkUploadFile{"a.pdf", pdfBytes(1024)})
 
-	if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), "ANTHROPIC_API_KEY") {
+	if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), "OPENROUTER_API_KEY") {
 		t.Errorf("got status %d: %s", recorder.Code, recorder.Body.String())
 	}
 	if recorder.Header().Get(bulkUploadResultHeader) == "" {
@@ -339,7 +358,7 @@ func TestBulkUploadSaysWhyReadingFailed(t *testing.T) {
 		wantStatus  int
 		wantMessage string
 	}{
-		{"Claude declines", extraction.ErrRefused, http.StatusUnprocessableEntity, "could not be read."},
+		{"the model declines", extraction.ErrRefused, http.StatusUnprocessableEntity, "could not be read."},
 		{"too many problems", extraction.ErrTooLong, http.StatusUnprocessableEntity, "Split it into smaller PDFs."},
 		{"it takes too long", context.DeadlineExceeded, http.StatusGatewayTimeout, "took too long"},
 		{"the API is down", errors.New("secret internal detail"), http.StatusBadGateway, "Try again in a moment."},
@@ -365,7 +384,7 @@ func TestBulkUploadSaysWhyReadingFailed(t *testing.T) {
 	}
 }
 
-// Without the chapter's topics and the skills there is nothing to tag with, so Claude is not asked.
+// Without the chapter's topics and the skills there is nothing to tag with, so the model is not asked.
 func TestBulkUploadWhenTopicsCannotBeLoaded(t *testing.T) {
 	extractor := &fakeExtractor{result: oneProblem()}
 

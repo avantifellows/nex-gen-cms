@@ -7,12 +7,13 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/avantifellows/nex-gen-cms/internal/models"
 )
 
-// problemOutput is one problem as Claude returns it, before anything has been checked.
+// problemOutput is one problem as the model returns it, before anything has been checked.
 type problemOutput struct {
 	Question     string   `json:"question"`
 	Subtype      string   `json:"subtype"`
@@ -39,7 +40,7 @@ var (
 	blankLinePattern = regexp.MustCompile(`\n\s*\n`)
 )
 
-// buildResult checks every problem Claude returned against what the editor would accept, and tags it only with
+// buildResult checks every problem the model returned against what the editor would accept, and tags it only with
 // topics and skills that exist. A problem that fails a check is listed as rejected, never saved half right.
 func buildResult(out output, taxonomy Taxonomy) *Result {
 	topicIDs := idSet(taxonomy.Topics)
@@ -108,7 +109,6 @@ func buildProblem(raw problemOutput, topicIDs, skillIDs map[int16]bool) (*Extrac
 			TopicIDs:        keepKnown(raw.TopicIDs, topicIDs),
 			SkillIDs:        keepKnown(raw.SkillIDs, skillIDs),
 		},
-		Preview:      preview(question),
 		HasFigure:    raw.HasFigure,
 		AnswerSolved: raw.AnswerSource == "solved",
 	}, ""
@@ -215,11 +215,11 @@ func preview(text string) string {
 	return string([]rune(text)[:previewRunes]) + "…"
 }
 
-// textToHTML turns plain text into paragraphs. Everything is escaped, so no markup written by Claude, or by a
+// textToHTML turns plain text into paragraphs. Everything is escaped, so no markup written by the model, or by a
 // PDF that tries to steer it, ever reaches a page: a problem is shown to teachers and printed into test PDFs.
 // Math is written as \( ... \) in the text, which is how the editor keeps it.
 func textToHTML(text string) string {
-	text = strings.ReplaceAll(strings.TrimSpace(text), "\r\n", "\n")
+	text = dollarMathToParens(strings.ReplaceAll(strings.TrimSpace(text), "\r\n", "\n"))
 	if text == "" {
 		return ""
 	}
@@ -236,9 +236,77 @@ func textToHTML(text string) string {
 
 // optionToHTML is textToHTML for an option, which is a short run of text without paragraphs.
 func optionToHTML(text string) string {
-	return lineBreaks(strings.TrimSpace(strings.ReplaceAll(text, "\r\n", "\n")))
+	text = dollarMathToParens(strings.TrimSpace(strings.ReplaceAll(text, "\r\n", "\n")))
+	return lineBreaks(delimitBareLatex(text))
+}
+
+var (
+	displayMathPattern  = regexp.MustCompile(`(?s)\$\$(.+?)\$\$`)
+	latexCommandPattern = regexp.MustCompile(`\\[a-zA-Z]+`)
+	mathDelimiters      = []string{`\(`, `\[`, `$`}
+)
+
+// delimitBareLatex puts \( and \) around an option that is LaTeX but has no math delimiters, which the model
+// sometimes forgets for an option that is only a formula. Without them the page would show the raw LaTeX.
+func delimitBareLatex(text string) string {
+	for _, delimiter := range mathDelimiters {
+		if strings.Contains(text, delimiter) {
+			return text
+		}
+	}
+	if !latexCommandPattern.MatchString(text) {
+		return text
+	}
+	return `\(` + text + `\)`
 }
 
 func lineBreaks(text string) string {
 	return strings.ReplaceAll(html.EscapeString(text), "\n", "<br>")
+}
+
+// dollarMathToParens turns $...$ and $$...$$ into \( ... \) and \[ ... \], the delimiters the app typesets. The
+// model often copies the dollar signs that the PDF reader puts around formulas. A dollar sign is only taken as a
+// delimiter when it pairs with another on the same line, has no space inside it and is not followed by a digit, so
+// that prices such as "$5 and $10" stay as they are.
+func dollarMathToParens(text string) string {
+	if !strings.Contains(text, "$") {
+		return text
+	}
+	text = displayMathPattern.ReplaceAllString(text, `\[$1\]`)
+
+	runes := []rune(text)
+	var out strings.Builder
+	for i := 0; i < len(runes); i++ {
+		if runes[i] != '$' || (i > 0 && runes[i-1] == '\\') {
+			out.WriteRune(runes[i])
+			continue
+		}
+		end := closingDollar(runes, i)
+		if end < 0 {
+			out.WriteRune(runes[i])
+			continue
+		}
+		out.WriteString(`\(` + string(runes[i+1:end]) + `\)`)
+		i = end
+	}
+	return out.String()
+}
+
+// closingDollar finds the dollar sign that closes the formula opened at runes[open], or -1 if there is none.
+func closingDollar(runes []rune, open int) int {
+	if open+1 >= len(runes) || unicode.IsSpace(runes[open+1]) || runes[open+1] == '$' {
+		return -1
+	}
+	for j := open + 1; j < len(runes); j++ {
+		switch {
+		case runes[j] == '\n':
+			return -1
+		case runes[j] != '$' || runes[j-1] == '\\':
+			continue
+		case unicode.IsSpace(runes[j-1]), j+1 < len(runes) && unicode.IsDigit(runes[j+1]):
+			return -1
+		}
+		return j
+	}
+	return -1
 }

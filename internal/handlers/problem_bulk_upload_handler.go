@@ -5,10 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html/template"
 	"io"
 	"log"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 
@@ -29,7 +31,7 @@ const (
 	// bulkUploadFormField is the name of the file input on the bulk upload form.
 	bulkUploadFormField = "pdf"
 
-	// maxBulkUploadPDFBytes caps one PDF. Claude accepts a request of up to 32 MB and a PDF is sent
+	// maxBulkUploadPDFBytes caps one PDF. a request has to stay well under the provider limits and a PDF is sent
 	// base64-encoded (a third larger), so 20 MB keeps a file safely inside that limit.
 	maxBulkUploadPDFBytes = 20 << 20
 
@@ -39,7 +41,7 @@ const (
 	// bulkUploadMemoryBytes is how much of the upload is parsed in memory; the rest of a large file goes to disk.
 	bulkUploadMemoryBytes = 1 << 20
 
-	// bulkExtractTimeout is how long one upload waits for Claude to read its PDF.
+	// bulkExtractTimeout is how long one upload waits for the model to read its PDF.
 	bulkExtractTimeout = 5 * time.Minute
 
 	// bulkUploadResultHeader marks the answers that the form shows even when their status is an error.
@@ -65,10 +67,18 @@ type bulkUploadRow struct {
 	Difficulty   string
 	Topics       []string
 	Skills       []string
-	Question     string
+	Question     template.HTML // already escaped by the extraction package, so safe to show as it is
+	Options      []bulkUploadOption
 	Answers      string
+	Solution     template.HTML
 	HasFigure    bool
 	AnswerSolved bool
+}
+
+// bulkUploadOption is one option of a multiple choice problem, with its letter.
+type bulkUploadOption struct {
+	Label string
+	Text  template.HTML
 }
 
 // BulkUploadProblems serves the bulk upload screen (GET) and receives its PDF (POST).
@@ -156,7 +166,7 @@ func (h *ProblemsHandler) uploadBulkProblemsPDF(responseWriter http.ResponseWrit
 
 	if h.extractor == nil {
 		writeBulkUploadError(responseWriter, http.StatusServiceUnavailable,
-			"Reading PDFs is not set up on this server: ANTHROPIC_API_KEY is missing.")
+			"Reading PDFs is not set up on this server: OPENROUTER_API_KEY is missing.")
 		return
 	}
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
@@ -239,14 +249,17 @@ func newBulkUploadRows(problems []extraction.Extracted, taxonomy extraction.Taxo
 	rows := make([]bulkUploadRow, 0, len(problems))
 	for index, extracted := range problems {
 		problem := extracted.Problem
+		content := problem.LangVersions[0].MetaData
 		rows = append(rows, bulkUploadRow{
 			Number:       index + 1,
 			Subtype:      problem.Subtype,
 			Difficulty:   problem.DifficultyLevel,
 			Topics:       names(taxonomy.Topics, problem.TopicIDs),
 			Skills:       names(taxonomy.Skills, problem.SkillIDs),
-			Question:     extracted.Preview,
-			Answers:      strings.Join(problem.LangVersions[0].MetaData.Answers, ", "),
+			Question:     content.Question,
+			Options:      bulkUploadOptions(content.Options),
+			Answers:      bulkUploadAnswers(content),
+			Solution:     bulkUploadSolution(content),
 			HasFigure:    extracted.HasFigure,
 			AnswerSolved: extracted.AnswerSolved,
 		})
@@ -254,7 +267,37 @@ func newBulkUploadRows(problems []extraction.Extracted, taxonomy extraction.Taxo
 	return rows
 }
 
-// bulkExtractionFailure says what to tell the user when Claude could not read the PDF.
+func bulkUploadOptions(options []template.HTML) []bulkUploadOption {
+	labelled := make([]bulkUploadOption, 0, len(options))
+	for position, text := range options {
+		labelled = append(labelled, bulkUploadOption{Label: string(rune('A' + position)), Text: text})
+	}
+	return labelled
+}
+
+// bulkUploadAnswers shows the answer the way a teacher reads it: option letters for a problem with options,
+// the value itself otherwise. The stored answer of a multiple choice problem is the option numbers from 1.
+func bulkUploadAnswers(content models.ProbMetaData) string {
+	if len(content.Options) == 0 {
+		return strings.Join(content.Answers, " to ")
+	}
+	var letters []string
+	for _, answer := range content.Answers {
+		if number, err := strconv.Atoi(answer); err == nil && number >= 1 && number <= len(content.Options) {
+			letters = append(letters, string(rune('A'+number-1)))
+		}
+	}
+	return strings.Join(letters, ", ")
+}
+
+func bulkUploadSolution(content models.ProbMetaData) template.HTML {
+	if len(content.Solutions) == 0 {
+		return ""
+	}
+	return content.Solutions[0].Value
+}
+
+// bulkExtractionFailure says what to tell the user when the model could not read the PDF.
 func bulkExtractionFailure(err error) (int, string) {
 	switch {
 	case errors.Is(err, extraction.ErrRefused):

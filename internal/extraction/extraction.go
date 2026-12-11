@@ -1,4 +1,4 @@
-// Package extraction turns a PDF of problems into problems ready to save, by asking Claude to read it.
+// Package extraction turns a PDF of problems into problems ready to save, by asking a model to read it.
 package extraction
 
 import (
@@ -38,7 +38,7 @@ type Option struct {
 	Name string
 }
 
-// Taxonomy is what Claude may tag problems with: the topics of the chapter and the skills. Claude can only pick
+// Taxonomy is what the model may tag problems with: the topics of the chapter and the skills. the model can only pick
 // from these, and anything else it returns is dropped.
 type Taxonomy struct {
 	Topics []Option
@@ -47,19 +47,17 @@ type Taxonomy struct {
 
 // Extracted is one problem read from the PDF. Problem is in the form the editor saves it (English text in
 // LangVersions[0]), and the rest are hints for the people checking the upload. The HTML in Problem is built from
-// plain text by this package, so it never carries markup that Claude (or text in the PDF) put there.
+// plain text by this package, so it never carries markup that the model (or text in the PDF) put there.
 type Extracted struct {
 	Problem models.Problem
 
-	// Preview is the start of the question as plain text, for the result table.
-	Preview string
 	// HasFigure is true when the problem depends on a diagram or image that the text cannot carry.
 	HasFigure bool
-	// AnswerSolved is true when the PDF held no answer and Claude worked it out.
+	// AnswerSolved is true when the PDF held no answer and the model worked it out.
 	AnswerSolved bool
 }
 
-// Rejected is a problem Claude read that cannot be saved as it is, so that the people checking the upload
+// Rejected is a problem the model read that cannot be saved as it is, so that the people checking the upload
 // can see that something was left out and why.
 type Rejected struct {
 	Number  int // its place in the PDF, from 1
@@ -79,7 +77,7 @@ type Extractor interface {
 }
 
 var (
-	// ErrRefused means Claude declined to read the document.
+	// ErrRefused means the model declined to read the document.
 	ErrRefused = errors.New("the PDF could not be read")
 	// ErrTooLong means the PDF holds more problems than one reading can return.
 	ErrTooLong = errors.New("the PDF has too many problems to read at once")

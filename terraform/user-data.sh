@@ -117,7 +117,7 @@ cat > "$APP_DIR/.env" << 'EOF'
 DB_SERVICE_ENDPOINT=${db_service_endpoint}
 DB_SERVICE_TOKEN=${db_service_token}
 CMS_SERVICE_TOKEN=${cms_service_token}
-ANTHROPIC_API_KEY=${anthropic_api_key}
+OPENROUTER_API_KEY=${openrouter_api_key}
 DATABASE_URL=${database_url}
 SESSION_SECRET=${session_secret}
 GOOGLE_CLIENT_ID=${google_client_id}

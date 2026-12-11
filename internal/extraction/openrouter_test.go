@@ -5,11 +5,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/anthropics/anthropic-sdk-go/v2"
 
 	"github.com/avantifellows/nex-gen-cms/internal/models"
 )
@@ -19,45 +20,58 @@ var testTaxonomy = Taxonomy{
 	Skills: []Option{{ID: 3, Name: "Calculation"}, {ID: 4, Name: "Conceptual"}},
 }
 
-// messageWith is what the API would return: one text block, or a refusal.
-func messageWith(t *testing.T, stopReason, text string) *anthropic.BetaMessage {
-	t.Helper()
-	encodedText, err := json.Marshal(text)
-	if err != nil {
-		t.Fatalf("encode text: %v", err)
-	}
-	raw := `{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-5-5",` +
-		`"content":[{"type":"text","text":` + string(encodedText) + `}],"stop_reason":"` + stopReason + `",` +
-		`"usage":{"input_tokens":10,"output_tokens":20}}`
-	if stopReason == "refusal" {
-		raw = strings.Replace(raw, `"usage"`, `"stop_details":{"type":"refusal","category":"bio","explanation":"x"},"usage"`, 1)
-	}
-	var message anthropic.BetaMessage
-	if err := json.Unmarshal([]byte(raw), &message); err != nil {
-		t.Fatalf("build message: %v", err)
-	}
-	return &message
+// reply is what the fake OpenRouter answers with.
+type reply struct {
+	status int
+	body   string
 }
 
-func answerWith(t *testing.T, problems ...problemOutput) *anthropic.BetaMessage {
+// replyWith is OpenRouter's answer to a request that went well: one choice with the model's text.
+func replyWith(t *testing.T, finishReason, text string) reply {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{
+		"model": "qwen/test-model",
+		"choices": []map[string]any{{
+			"finish_reason": finishReason,
+			"message":       map[string]any{"role": "assistant", "content": text},
+		}},
+		"usage": map[string]any{"prompt_tokens": 10, "completion_tokens": 20},
+	})
+	if err != nil {
+		t.Fatalf("encode reply: %v", err)
+	}
+	return reply{status: http.StatusOK, body: string(body)}
+}
+
+func answerWith(t *testing.T, problems ...problemOutput) reply {
 	t.Helper()
 	encoded, err := json.Marshal(output{Problems: problems})
 	if err != nil {
 		t.Fatalf("encode answer: %v", err)
 	}
-	return messageWith(t, "end_turn", string(encoded))
+	return replyWith(t, "stop", string(encoded))
 }
 
-// extractorReturning is an extractor whose API call returns message, and records the request it was sent.
-func extractorReturning(message *anthropic.BetaMessage, err error) (*ClaudeExtractor, *anthropic.BetaMessageNewParams) {
-	sent := &anthropic.BetaMessageNewParams{}
-	return &ClaudeExtractor{
-		model: DefaultModel,
-		stream: func(_ context.Context, params anthropic.BetaMessageNewParams) (*anthropic.BetaMessage, error) {
-			*sent = params
-			return message, err
-		},
-	}, sent
+// sentRequest is what the fake OpenRouter received.
+type sentRequest struct {
+	authorization string
+	path          string
+	body          string
+}
+
+// extractorReturning is an extractor that talks to a fake OpenRouter, which answers with r and records the
+// request it was sent.
+func extractorReturning(t *testing.T, r reply) (*OpenRouterExtractor, *sentRequest) {
+	t.Helper()
+	sent := &sentRequest{}
+	server := httptest.NewServer(http.HandlerFunc(func(responseWriter http.ResponseWriter, request *http.Request) {
+		body, _ := io.ReadAll(request.Body)
+		*sent = sentRequest{authorization: request.Header.Get("Authorization"), path: request.URL.Path, body: string(body)}
+		responseWriter.WriteHeader(r.status)
+		_, _ = responseWriter.Write([]byte(r.body))
+	}))
+	t.Cleanup(server.Close)
+	return &OpenRouterExtractor{apiKey: "test-key", model: DefaultModel, baseURL: server.URL, client: server.Client()}, sent
 }
 
 // meta is the English text of a problem, which is where the editor keeps the question, options and answers.
@@ -87,65 +101,56 @@ func validSingleChoice() problemOutput {
 }
 
 func TestRequestHoldsThePDFAndOnlyTheChapterChoices(t *testing.T) {
-	extractor, sent := extractorReturning(answerWith(t), nil)
+	extractor, sent := extractorReturning(t, answerWith(t))
 	pdf := []byte("%PDF-1.7 some bytes")
 
 	if _, err := extractor.Extract(context.Background(), pdf, testTaxonomy); err != nil {
 		t.Fatalf("extract: %v", err)
 	}
 
-	body, err := json.Marshal(sent)
-	if err != nil {
-		t.Fatalf("encode request: %v", err)
+	if sent.path != "/chat/completions" || sent.authorization != "Bearer test-key" {
+		t.Errorf("sent to %q with authorization %q", sent.path, sent.authorization)
 	}
-	request := string(body)
+	request := sent.body
 	for _, want := range []string{
-		`"model":"claude-sonnet-5-5"`,
-		`"max_tokens":64000`,
-		// the PDF goes first as a base64 document block
-		`"type":"document"`,
-		`"media_type":"application/pdf"`,
-		`"data":"` + base64.StdEncoding.EncodeToString(pdf) + `"`,
+		`"model":"qwen/qwen3.7-plus"`,
+		`"max_tokens":32000`,
+		// the PDF goes as a base64 file part
+		`"type":"file"`,
+		`"file_data":"data:application/pdf;base64,` + base64.StdEncoding.EncodeToString(pdf) + `"`,
 		// the chapter's topics and the skills, by id and name
 		`- 12: KIN - Kinematics`,
 		`- 13: DYN - Dynamics`,
 		`- 3: Calculation`,
 		// the answer is held to a schema whose ids can only be these
 		`"type":"json_schema"`,
+		`"strict":true`,
 		`"enum":[12,13]`,
 		`"enum":[3,4]`,
 		`"enum":["easy","medium","hard"]`,
-		`"effort":"medium"`,
-		// a classifier that declines the PDF is retried on a fallback model
-		`"fallbacks":"default"`,
+		// only providers that enforce the schema may serve the request
+		`"require_parameters":true`,
+		// no thinking before answering: it made a one page PDF take minutes
+		`"reasoning":{"enabled":false}`,
 	} {
 		if !strings.Contains(request, want) {
 			t.Errorf("the request is missing %q", want)
 		}
 	}
-	if strings.Index(request, `"type":"document"`) > strings.Index(request, "Extract every problem") {
-		t.Errorf("the PDF should come before the instructions")
-	}
-	if !slices.Contains(sent.Betas, anthropic.AnthropicBetaServerSideFallback2026_07_01) {
-		t.Errorf("the fallback beta is missing: %v", sent.Betas)
-	}
-	// thinking is left to the model, and a forced tool is not used: neither can be set on this model
-	for _, unwanted := range []string{`"thinking"`, `"tool_choice"`, `"temperature"`} {
-		if strings.Contains(request, unwanted) {
-			t.Errorf("the request should not set %s", unwanted)
-		}
+	if strings.Index(request, `"role":"system"`) > strings.Index(request, `"type":"file"`) ||
+		strings.Index(request, `"type":"file"`) > strings.Index(request, "Extract every problem") {
+		t.Errorf("the order should be the instructions, the PDF, then what to do with it")
 	}
 }
 
 func TestRequestForAChapterWithoutTopicsHasNoIdLimit(t *testing.T) {
-	extractor, sent := extractorReturning(answerWith(t), nil)
+	extractor, sent := extractorReturning(t, answerWith(t))
 
 	if _, err := extractor.Extract(context.Background(), []byte("%PDF-"), Taxonomy{}); err != nil {
 		t.Fatalf("extract: %v", err)
 	}
 
-	body, _ := json.Marshal(sent)
-	request := string(body)
+	request := sent.body
 	if !strings.Contains(request, "(none: return an empty list)") {
 		t.Errorf("the prompt should say that there is nothing to choose from")
 	}
@@ -155,7 +160,7 @@ func TestRequestForAChapterWithoutTopicsHasNoIdLimit(t *testing.T) {
 }
 
 func TestExtractBuildsEveryKindOfProblem(t *testing.T) {
-	extractor, _ := extractorReturning(answerWith(t,
+	extractor, _ := extractorReturning(t, answerWith(t,
 		problemOutput{
 			Question: "Which of these are vectors?", Subtype: SubtypeMCQMultipleAnswer,
 			Options: []string{"Velocity", "Speed", "Force"}, Answers: []string{"C", "A"},
@@ -176,7 +181,7 @@ func TestExtractBuildsEveryKindOfProblem(t *testing.T) {
 			Difficulty: "medium", AnswerSource: "pdf",
 		},
 		validSingleChoice(),
-	), nil)
+	))
 
 	result, err := extractor.Extract(context.Background(), []byte("%PDF-"), testTaxonomy)
 
@@ -223,13 +228,13 @@ func TestExtractBuildsEveryKindOfProblem(t *testing.T) {
 }
 
 // Text from the PDF reaches the question bank, and from there teachers' screens and printed test papers, so
-// nothing Claude returns is ever kept as markup.
+// nothing the model returns is ever kept as markup.
 func TestExtractNeverKeepsMarkup(t *testing.T) {
 	problem := validSingleChoice()
 	problem.Question = "First paragraph with \\( a < b \\) and <script>alert(1)</script>.\n\nSecond paragraph\nsecond line"
 	problem.Options = []string{"<img src=x onerror=alert(1)>", "B & C", "plain", "\\( x^2 \\)"}
 	problem.Solution = "<b>bold</b>"
-	extractor, _ := extractorReturning(answerWith(t, problem), nil)
+	extractor, _ := extractorReturning(t, answerWith(t, problem))
 
 	result, err := extractor.Extract(context.Background(), []byte("%PDF-"), testTaxonomy)
 
@@ -283,7 +288,7 @@ func TestExtractRejectsWhatCannotBeSaved(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			extractor, _ := extractorReturning(answerWith(t, validSingleChoice(), test.problem), nil)
+			extractor, _ := extractorReturning(t, answerWith(t, validSingleChoice(), test.problem))
 
 			result, err := extractor.Extract(context.Background(), []byte("%PDF-"), testTaxonomy)
 
@@ -301,12 +306,12 @@ func TestExtractRejectsWhatCannotBeSaved(t *testing.T) {
 	}
 }
 
-// Claude can only pick ids from the lists, and the answer is checked again in case it did not.
+// The model can only pick ids from the lists, and the answer is checked again in case it did not.
 func TestExtractDropsTopicAndSkillIdsThatDoNotExist(t *testing.T) {
 	problem := validSingleChoice()
 	problem.TopicIDs = []int{99, 13, 13, -1, 40000, 12}
 	problem.SkillIDs = []int{77}
-	extractor, _ := extractorReturning(answerWith(t, problem), nil)
+	extractor, _ := extractorReturning(t, answerWith(t, problem))
 
 	result, err := extractor.Extract(context.Background(), []byte("%PDF-"), testTaxonomy)
 
@@ -319,7 +324,7 @@ func TestExtractDropsTopicAndSkillIdsThatDoNotExist(t *testing.T) {
 }
 
 func TestExtractWithNoProblemsIsNotAnError(t *testing.T) {
-	extractor, _ := extractorReturning(answerWith(t), nil)
+	extractor, _ := extractorReturning(t, answerWith(t))
 
 	result, err := extractor.Extract(context.Background(), []byte("%PDF-"), testTaxonomy)
 
@@ -329,26 +334,33 @@ func TestExtractWithNoProblemsIsNotAnError(t *testing.T) {
 }
 
 func TestExtractReportsWhyReadingFailed(t *testing.T) {
-	apiDown := errors.New("connection reset")
 	tests := []struct {
-		name    string
-		message *anthropic.BetaMessage
-		err     error
-		check   func(error) bool
+		name  string
+		reply reply
+		check func(error) bool
 	}{
-		{"the API fails", nil, apiDown, func(err error) bool { return errors.Is(err, apiDown) }},
-		{"Claude refuses", messageWith(t, "refusal", ""), nil, func(err error) bool {
-			return errors.Is(err, ErrRefused) && strings.Contains(err.Error(), "bio")
+		{"OpenRouter fails", reply{http.StatusBadGateway, `{"error":{"message":"upstream down"}}`}, func(err error) bool {
+			return err != nil && strings.Contains(err.Error(), "502") && strings.Contains(err.Error(), "upstream down")
 		}},
-		{"the answer is cut off", messageWith(t, "max_tokens", `{"problems":[`), nil, func(err error) bool { return errors.Is(err, ErrTooLong) }},
-		{"the answer is not JSON", messageWith(t, "end_turn", "Here are your problems:"), nil, func(err error) bool {
+		{"the key is wrong", reply{http.StatusUnauthorized, `{"error":{"message":"No auth credentials found"}}`}, func(err error) bool {
+			return err != nil && strings.Contains(err.Error(), "401")
+		}},
+		{"the answer holds an error", reply{http.StatusOK, `{"error":{"message":"provider timed out"}}`}, func(err error) bool {
+			return err != nil && strings.Contains(err.Error(), "provider timed out")
+		}},
+		{"the answer has no choices", reply{http.StatusOK, `{"choices":[]}`}, func(err error) bool { return err != nil }},
+		{"the model refuses", reply{http.StatusOK, `{"choices":[{"finish_reason":"stop","message":{"content":"","refusal":"I cannot help"}}]}`},
+			func(err error) bool { return errors.Is(err, ErrRefused) }},
+		{"a filter stops it", replyWith(t, "content_filter", ""), func(err error) bool { return errors.Is(err, ErrRefused) }},
+		{"the answer is cut off", replyWith(t, "length", `{"problems":[`), func(err error) bool { return errors.Is(err, ErrTooLong) }},
+		{"the answer is not JSON", replyWith(t, "stop", "Here are your problems:"), func(err error) bool {
 			return err != nil && !errors.Is(err, ErrTooLong) && !errors.Is(err, ErrRefused)
 		}},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			extractor, _ := extractorReturning(test.message, test.err)
+			extractor, _ := extractorReturning(t, test.reply)
 
 			result, err := extractor.Extract(context.Background(), []byte("%PDF-"), testTaxonomy)
 
@@ -359,22 +371,167 @@ func TestExtractReportsWhyReadingFailed(t *testing.T) {
 	}
 }
 
+// Some models wrap their JSON in a code fence even when asked not to; the answer is still read.
+func TestExtractReadsAnAnswerInACodeFence(t *testing.T) {
+	encoded, _ := json.Marshal(output{Problems: []problemOutput{validSingleChoice()}})
+	extractor, _ := extractorReturning(t, replyWith(t, "stop", "```json\n"+string(encoded)+"\n```"))
+
+	result, err := extractor.Extract(context.Background(), []byte("%PDF-"), testTaxonomy)
+
+	if err != nil || len(result.Problems) != 1 {
+		t.Errorf("got %+v, %v; want 1 problem", result, err)
+	}
+}
+
+// A cancelled or timed out request stops the call, so that the caller's deadline is the one that counts.
+func TestExtractStopsWhenTheContextEnds(t *testing.T) {
+	extractor, _ := extractorReturning(t, answerWith(t))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, err := extractor.Extract(ctx, []byte("%PDF-"), testTaxonomy); !errors.Is(err, context.Canceled) {
+		t.Errorf("got %v, want a cancelled context", err)
+	}
+}
+
 // A server without a key still starts, and only says that reading PDFs is not set up.
-func TestNewClaudeExtractorNeedsAKey(t *testing.T) {
+func TestNewOpenRouterExtractorNeedsAKey(t *testing.T) {
 	t.Setenv(apiKeyEnvVar, "")
-	if extractor := NewClaudeExtractor(); extractor != nil {
+	if extractor := NewOpenRouterExtractor(); extractor != nil {
 		t.Errorf("without a key the extractor should be nil, got %T", extractor)
 	}
 
 	t.Setenv(apiKeyEnvVar, "test-key")
 	t.Setenv(modelEnvVar, "")
-	extractor, ok := NewClaudeExtractor().(*ClaudeExtractor)
+	extractor, ok := NewOpenRouterExtractor().(*OpenRouterExtractor)
 	if !ok || extractor.model != DefaultModel {
 		t.Errorf("with a key the model should be %q, got %+v", DefaultModel, extractor)
 	}
 
-	t.Setenv(modelEnvVar, "claude-opus-5-5")
-	if extractor := NewClaudeExtractor().(*ClaudeExtractor); extractor.model != "claude-opus-5-5" {
-		t.Errorf("ANTHROPIC_MODEL should choose the model, got %q", extractor.model)
+	t.Setenv(modelEnvVar, "deepseek/deepseek-v4.1-flash")
+	if extractor := NewOpenRouterExtractor().(*OpenRouterExtractor); extractor.model != "deepseek/deepseek-v4.1-flash" {
+		t.Errorf("OPENROUTER_MODEL should choose the model, got %q", extractor.model)
+	}
+}
+
+// A model that cannot run without reasoning refuses the request; it is then sent again without that setting.
+func TestExtractAsksAgainWhenTheModelNeedsReasoning(t *testing.T) {
+	var bodies []string
+	good := answerWith(t, validSingleChoice())
+	server := httptest.NewServer(http.HandlerFunc(func(responseWriter http.ResponseWriter, request *http.Request) {
+		body, _ := io.ReadAll(request.Body)
+		bodies = append(bodies, string(body))
+		if strings.Contains(string(body), `"reasoning"`) {
+			responseWriter.WriteHeader(http.StatusBadRequest)
+			_, _ = responseWriter.Write([]byte(`{"error":{"message":"Reasoning is mandatory for this endpoint and cannot be disabled"}}`))
+			return
+		}
+		responseWriter.WriteHeader(good.status)
+		_, _ = responseWriter.Write([]byte(good.body))
+	}))
+	t.Cleanup(server.Close)
+	extractor := &OpenRouterExtractor{apiKey: "k", model: DefaultModel, baseURL: server.URL, client: server.Client()}
+
+	result, err := extractor.Extract(context.Background(), []byte("%PDF-"), testTaxonomy)
+
+	if err != nil || len(result.Problems) != 1 {
+		t.Fatalf("got %+v, %v; want 1 problem", result, err)
+	}
+	if len(bodies) != 2 || strings.Contains(bodies[1], `"reasoning"`) {
+		t.Errorf("the second request should leave reasoning alone: %d requests", len(bodies))
+	}
+}
+
+// Any other 400 is a real error and is not asked again.
+func TestExtractDoesNotAskAgainForOtherErrors(t *testing.T) {
+	extractor, sent := extractorReturning(t, reply{http.StatusBadRequest, `{"error":{"message":"PDF could not be parsed"}}`})
+
+	_, err := extractor.Extract(context.Background(), []byte("%PDF-"), testTaxonomy)
+
+	if err == nil || !strings.Contains(err.Error(), "400") || sent.body == "" {
+		t.Errorf("got %v", err)
+	}
+}
+
+// An option that is only a formula is shown as maths even when the model forgot the delimiters, and text that is
+// already delimited, or has no LaTeX in it, is left alone.
+func TestOptionsWithBareLatexGetDelimiters(t *testing.T) {
+	tests := []struct{ option, want string }{
+		{`\left(\frac{15l}{14},\frac{6l}{7}\right)`, `\(\left(\frac{15l}{14},\frac{6l}{7}\right)\)`},
+		{`\left(l,\frac{l}{2}\right)`, `\(\left(l,\frac{l}{2}\right)\)`},
+		{`\( \frac{b}{5} \)`, `\( \frac{b}{5} \)`},
+		{`$x^2$`, `\(x^2\)`}, // dollar delimiters are converted, see dollarMathToParens
+		{`(l, l)`, `(l, l)`},
+		{`b/5`, `b/5`},
+		{`Newton`, `Newton`},
+	}
+	for _, test := range tests {
+		if got := optionToHTML(test.option); got != test.want {
+			t.Errorf("optionToHTML(%q) = %q, want %q", test.option, got, test.want)
+		}
+	}
+}
+
+// A provider that does not enforce the schema can answer with the bare list of problems; that is read too.
+func TestExtractReadsABareListOfProblems(t *testing.T) {
+	encoded, _ := json.Marshal([]problemOutput{validSingleChoice(), validSingleChoice()})
+	extractor, _ := extractorReturning(t, replyWith(t, "stop", string(encoded)))
+
+	result, err := extractor.Extract(context.Background(), []byte("%PDF-"), testTaxonomy)
+
+	if err != nil || len(result.Problems) != 2 {
+		t.Errorf("got %+v, %v; want 2 problems", result, err)
+	}
+}
+
+// The other shapes a provider that ignores the schema has answered with.
+func TestParseOutputAcceptsTheShapesModelsAnswerWith(t *testing.T) {
+	problem := `{"question":"Q","subtype":"integer_type","answers":["4"],"difficulty":"easy"}`
+	tests := []struct {
+		name, content string
+		want          int
+	}{
+		{"the object", `{"problems":[` + problem + `]}`, 1},
+		{"the bare list", `[` + problem + `,` + problem + `]`, 2},
+		{"a list holding the object", `[{"problems":[` + problem + `,` + problem + `]}]`, 2},
+		{"a single problem", problem, 1},
+		{"in a code fence", "```json\n[" + problem + "]\n```", 1},
+		{"an empty object", `{}`, 0},
+		{"another structure", `{"result":"done"}`, 0},
+	}
+	for _, test := range tests {
+		got, err := parseOutput(test.content)
+		if err != nil || len(got.Problems) != test.want {
+			t.Errorf("%s: got %+v, %v; want %d problems", test.name, got, err, test.want)
+		}
+	}
+	if _, err := parseOutput("Here are your problems:"); err == nil {
+		t.Errorf("text that is not JSON should be an error")
+	}
+}
+
+// The PDF reader puts formulas between dollar signs and the model copies them; the app typesets \( \) only.
+func TestDollarMathBecomesParenthesisMath(t *testing.T) {
+	tests := []struct{ text, want string }{
+		{`$b/5$`, `\(b/5\)`},
+		{`mass $m_1 = 2m$, $m_2 = 4m$ and $m_4$ are`, `mass \(m_1 = 2m\), \(m_2 = 4m\) and \(m_4\) are`},
+		{`$$x^2 + y^2$$`, `\[x^2 + y^2\]`},
+		{`line $a$` + "\n" + `line $b$`, `line \(a\)` + "\n" + `line \(b\)`},
+		{`It costs $5 and $10 in total`, `It costs $5 and $10 in total`},
+		{`a lone $ sign`, `a lone $ sign`},
+		{`an escaped \$x\$ stays`, `an escaped \$x\$ stays`},
+		{`already \( x \) and plain`, `already \( x \) and plain`},
+		{`no maths`, `no maths`},
+	}
+	for _, test := range tests {
+		if got := dollarMathToParens(test.text); got != test.want {
+			t.Errorf("dollarMathToParens(%q) = %q, want %q", test.text, got, test.want)
+		}
+	}
+	if got := optionToHTML(`$4b/5$`); got != `\(4b/5\)` {
+		t.Errorf("an option in dollars = %q", got)
+	}
+	if got := textToHTML(`Find $m_4$.`); got != `<p>Find \(m_4\).</p>` {
+		t.Errorf("a question in dollars = %q", got)
 	}
 }
