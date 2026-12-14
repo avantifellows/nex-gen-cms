@@ -32,6 +32,25 @@ type scriptedExtractor struct {
 	maxActive int
 	hold      time.Duration
 	answer    func(scope Scope) (*Result, error)
+
+	// solve answers the questions that no answer was found for; by default it answers every one with "A"
+	solve   func(questions []Question) ([]Worked, error)
+	solved  [][]Question
+}
+
+func (e *scriptedExtractor) Solve(_ context.Context, questions []Question) ([]Worked, error) {
+	e.mu.Lock()
+	e.solved = append(e.solved, questions)
+	solve := e.solve
+	e.mu.Unlock()
+	if solve != nil {
+		return solve(questions)
+	}
+	worked := make([]Worked, len(questions))
+	for i := range worked {
+		worked[i] = Worked{Answers: []string{"A"}, Solution: "Working."}
+	}
+	return worked, nil
 }
 
 func (e *scriptedExtractor) Extract(_ context.Context, pdf []byte, _ Taxonomy, scope Scope) (*Result, error) {
@@ -170,6 +189,36 @@ func TestJobDropsAProblemThatWasReadTwice(t *testing.T) {
 	}
 	if snapshot.Problems[0].Pages != "1-2" {
 		t.Errorf("the shared problem belongs to the first chunk that read it: %q", snapshot.Problems[0].Pages)
+	}
+}
+
+// The same problem written differently the second time (a figure as a placeholder, then described in words) is still
+// the same problem; a question that only shares its number, in a section that restarts the numbering, is not.
+func TestJobDropsARepeatWordedDifferentlyButNotARestartedNumber(t *testing.T) {
+	numbered := func(number int, question string) Extracted {
+		problem := problemOn(question)
+		problem.Number = number
+		return problem
+	}
+	extractor := &scriptedExtractor{answer: func(scope Scope) (*Result, error) {
+		if scope.FirstPage == 1 {
+			return &Result{Problems: []Extracted{
+				numbered(6, "<p>3, 3-Dimethyl-2-butanol cannot be prepared by : [Figure: 5 reactions labeled A to E]</p>"),
+				numbered(1, "<p>Name the first compound</p>"),
+			}}, nil
+		}
+		return &Result{Problems: []Extracted{
+			numbered(6, "<p>3, 3-Dimethyl-2-butanol cannot be prepared by : A. [Figure: butanal with MeMgBr] B. [Figure: butene with H2O] Choose the correct answer</p>"),
+			numbered(1, "<p>Find the speed of the car in the second section</p>"),
+		}}, nil
+	}}
+	jobs := NewJobs(extractor)
+
+	id, _ := jobs.Start("a@x.org", JobInfo{}, makePDF(4), Taxonomy{})
+	snapshot := waitUntilFinished(t, jobs, id, "a@x.org")
+
+	if len(snapshot.Problems) != 3 {
+		t.Errorf("got %d problems, want the repeat of 6 dropped and the second 1 kept", len(snapshot.Problems))
 	}
 }
 

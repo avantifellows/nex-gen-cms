@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/pdfcpu/pdfcpu/pkg/api"
 )
@@ -59,6 +60,10 @@ type Snapshot struct {
 	Info       JobInfo
 	TotalPages int
 	Chunks     []ChunkStatus // empty while the PDF is being cut into chunks
+	// SolveTotal is how many problems the PDF gave no answer for, once all chunks are read and the answer keys
+	// are matched, and SolveDone how many of those the model has answered since. 0 until then.
+	SolveTotal int
+	SolveDone  int
 	Finished   bool
 	// Err is set when the PDF could not be cut into chunks, so that no chunk was read at all.
 	Err      error
@@ -124,6 +129,8 @@ type job struct {
 	finishedAt time.Time
 	chunks     []ChunkStatus
 	results    []*Result
+	solveTotal int
+	solveDone  int
 	finished   bool
 	err        error
 	problems   []Extracted
@@ -170,6 +177,7 @@ func (j *Jobs) Get(id, owner string) (*Snapshot, bool) {
 	return &Snapshot{
 		ID: found.id, Info: found.info, TotalPages: found.totalPages,
 		Chunks: append([]ChunkStatus(nil), found.chunks...), Finished: found.finished, Err: found.err,
+		SolveTotal: found.solveTotal, SolveDone: found.solveDone,
 		Problems: found.problems, Rejected: found.rejected, Taxonomy: found.taxonomy,
 	}, true
 }
@@ -191,14 +199,14 @@ func (j *Jobs) run(running *job, pdf []byte) {
 		// a panic in a background goroutine would end the whole server
 		if recovered := recover(); recovered != nil {
 			log.Printf("bulk upload: reading job %s panicked: %v", running.id, recovered)
-			running.finish(fmt.Errorf("reading the PDF failed unexpectedly"), j.now())
+			running.complete(nil, nil, fmt.Errorf("reading the PDF failed unexpectedly"), j.now())
 		}
 	}()
 
 	chunks, _, err := SplitPDF(pdf, j.pagesPerChunk, j.maxPages)
 	if err != nil {
 		log.Printf("bulk upload: cutting the PDF into chunks: %v", err)
-		running.finish(err, j.now())
+		running.complete(nil, nil, err, j.now())
 		return
 	}
 	running.setChunks(chunks)
@@ -215,7 +223,13 @@ func (j *Jobs) run(running *job, pdf []byte) {
 		}()
 	}
 	wait.Wait()
-	running.finish(nil, j.now())
+
+	// the answers are in the PDF next to the problems, or in a key somewhere else in it, and only what is still
+	// without an answer is worked out by the model
+	problems, rejected, key := running.merge()
+	problems, rejected = applyKey(problems, rejected, key, running.taxonomy)
+	problems, rejected = j.solve(running, problems, rejected)
+	running.complete(problems, rejected, nil, j.now())
 }
 
 func (j *Jobs) readChunk(running *job, chunk Chunk) {
@@ -265,37 +279,82 @@ func (r *job) chunkDone(index int, result *Result, err error) {
 	r.results[index] = result
 }
 
-// finish merges what the chunks read, in page order, and marks the job as done. A problem whose question is the
-// same as one already read is dropped: the reading of each chunk is told to skip what began on another chunk's
-// pages, and this catches a model that did not.
-func (r *job) finish(err error, at time.Time) {
+// merge puts together what the chunks read, in page order. A problem whose question is the same as one already
+// read is dropped: the reading of each chunk is told to skip what began on another chunk's pages, and this catches
+// a model that did not.
+func (r *job) merge() (problems []Extracted, rejected []Rejected, key []KeyEntry) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	seen := map[string]bool{}
+	byNumber := map[int][]string{} // the questions kept so far, by printed number
 	for i, result := range r.results {
 		if result == nil {
 			continue
 		}
 		pages := r.chunks[i].Pages
 		for _, problem := range result.Problems {
-			key := questionKey(problem)
-			if seen[key] {
+			text := questionKey(problem)
+			if seen[text] || sameProblemAgain(byNumber[problem.Number], text) {
 				continue
 			}
-			seen[key] = true
+			seen[text] = true
+			if problem.Number > 0 {
+				byNumber[problem.Number] = append(byNumber[problem.Number], text)
+			}
 			problem.Pages = pages
-			r.problems = append(r.problems, problem)
+			problems = append(problems, problem)
 		}
-		for _, rejected := range result.Rejected {
-			rejected.Pages = pages
-			r.rejected = append(r.rejected, rejected)
+		for _, entry := range result.Rejected {
+			entry.Pages = pages
+			rejected = append(rejected, entry)
 		}
+		key = append(key, result.Key...)
 	}
 	r.results = nil
+	return problems, rejected, key
+}
+
+// complete marks the job as done with what it found.
+func (r *job) complete(problems []Extracted, rejected []Rejected, err error, at time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.problems, r.rejected = problems, rejected
 	r.err = err
 	r.finished = true
 	r.finishedAt = at
+}
+
+// sameProblemAgain tells whether a question is one already kept under the same printed number, even if the model wrote
+// it out differently the second time (a figure described in words once and as a placeholder the other time). Numbering
+// that restarts in another section has questions that share few words, so it is not taken for a repeat.
+func sameProblemAgain(kept []string, text string) bool {
+	words := wordSet(text)
+	for _, earlier := range kept {
+		other := wordSet(earlier)
+		smaller := min(len(words), len(other))
+		if smaller < 3 {
+			continue
+		}
+		shared := 0
+		for word := range words {
+			if other[word] {
+				shared++
+			}
+		}
+		if float64(shared) >= 0.6*float64(smaller) {
+			return true
+		}
+	}
+	return false
+}
+
+func wordSet(text string) map[string]bool {
+	words := map[string]bool{}
+	for _, word := range strings.FieldsFunc(text, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
+		words[word] = true
+	}
+	return words
 }
 
 // questionKey is the question with its case, spacing and markup removed, so that the same question read twice is

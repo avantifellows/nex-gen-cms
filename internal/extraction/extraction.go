@@ -58,6 +58,16 @@ type Extracted struct {
 	HasFigure bool
 	// AnswerSolved is true when the PDF held no answer and the model worked it out.
 	AnswerSolved bool
+
+	// Number is the number printed before the problem in the PDF, 0 when it has none. It is how an entry of an
+	// answer key is matched to its problem.
+	Number int
+	// Pending is true while the problem has no answer yet: the PDF has none printed with it, and neither the
+	// answer key nor the model has been asked. A Result from an extractor can hold pending problems, but the
+	// ones a job returns never do.
+	Pending bool
+
+	raw problemOutput // what the model wrote, kept to build the problem again once its answer is known
 }
 
 // Rejected is a problem the model read that cannot be saved as it is, so that the people checking the upload
@@ -69,10 +79,32 @@ type Rejected struct {
 	Preview string
 }
 
+// KeyEntry is the answer to one numbered question, read from an answer key or a solutions section.
+type KeyEntry struct {
+	Number   int
+	Answers  []string // as the key gives them: option labels such as "4" or "B", or a value
+	Solution string
+}
+
 // Result is everything read from one PDF.
 type Result struct {
 	Problems []Extracted
 	Rejected []Rejected
+	// Key is the entries of the answer key found on the pages read, in the order they appear.
+	Key []KeyEntry
+}
+
+// Question is a problem whose answer the PDF does not give, as the model is asked to work it out.
+type Question struct {
+	Subtype string
+	Text    string
+	Options []string
+}
+
+// Worked is the model's own answer to a Question. Answers is empty when it could not give one.
+type Worked struct {
+	Answers  []string
+	Solution string
 }
 
 // Scope tells the extractor which part of a longer document it has been given. The zero value means that the PDF
@@ -85,9 +117,12 @@ type Scope struct {
 	Lookahead bool
 }
 
-// Extractor reads the problems of a PDF, or of a few pages of one.
+// Extractor reads the problems of a PDF, or of a few pages of one, and works out the answers that the PDF does
+// not give.
 type Extractor interface {
 	Extract(ctx context.Context, pdf []byte, taxonomy Taxonomy, scope Scope) (*Result, error)
+	// Solve answers the questions, one Worked for each in the same order.
+	Solve(ctx context.Context, questions []Question) ([]Worked, error)
 }
 
 var (

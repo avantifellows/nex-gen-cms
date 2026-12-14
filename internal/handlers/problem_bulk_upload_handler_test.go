@@ -116,6 +116,15 @@ func (f *fakeExtractor) Extract(_ context.Context, pdf []byte, taxonomy extracti
 	return f.result, f.err
 }
 
+// Solve answers every question with the first option, as a model that works out the missing answers.
+func (f *fakeExtractor) Solve(_ context.Context, questions []extraction.Question) ([]extraction.Worked, error) {
+	worked := make([]extraction.Worked, len(questions))
+	for i := range worked {
+		worked[i] = extraction.Worked{Answers: []string{"A"}}
+	}
+	return worked, nil
+}
+
 func (f *fakeExtractor) callCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -577,6 +586,8 @@ func TestBulkUploadScreenForAChapter(t *testing.T) {
 		"event.detail.shouldSwap = true",
 		"Chapter PH-11-03",
 		`id="bulk-upload-btn"`,
+		// the button stays off while a reading is in progress, which the request's own disabling does not cover
+		`hx-on::after-swap="setTimeout(`, "bulk-upload-progress",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("the bulk upload screen is missing %q", want)
@@ -595,7 +606,7 @@ func TestBulkUploadShowsProgressWhileThePDFIsBeingRead(t *testing.T) {
 	first := postBulkUploadOnce(t, handler, validBulkUploadFields(), &bulkUploadFile{"paper.pdf", pdfOfPages(4, 0)})
 
 	body := first.Body.String()
-	for _, want := range []string{`id="bulk-upload-progress"`, `hx-trigger="every 2s"`, `hx-include="unset"`, "paper.pdf", "4 pages"} {
+	for _, want := range []string{`id="bulk-upload-progress"`, `hx-trigger="every 5s"`, `hx-include="unset"`, "paper.pdf", "4 pages"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the progress is missing %q: %s", want, body)
 		}

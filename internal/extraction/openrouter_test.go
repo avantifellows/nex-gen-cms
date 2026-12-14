@@ -278,14 +278,12 @@ func TestExtractRejectsWhatCannotBeSaved(t *testing.T) {
 		{"empty option", with(func(p *problemOutput) { p.Options[2] = " " }), "Option C is empty"},
 		{"answer outside the options", with(func(p *problemOutput) { p.Answers = []string{"E"} }), "not one of the options"},
 		{"answer that is not a letter", with(func(p *problemOutput) { p.Answers = []string{"Newton"} }), "not one of the options"},
-		{"no answer", with(func(p *problemOutput) { p.Answers = nil }), "no answer"},
 		{"two answers to a single answer problem", with(func(p *problemOutput) { p.Answers = []string{"A", "B"} }), "exactly one"},
 		{"integer with a decimal", problemOutput{Question: "q", Subtype: SubtypeIntegerType, Answers: []string{"2.5"}, Difficulty: "easy"}, "whole number"},
 		{"integer with two answers", problemOutput{Question: "q", Subtype: SubtypeIntegerType, Answers: []string{"1", "2"}, Difficulty: "easy"}, "whole number"},
 		{"numerical with three decimals", problemOutput{Question: "q", Subtype: SubtypeNumericalAnswer, Answers: []string{"1.234"}, Difficulty: "easy"}, "2 decimal places"},
 		{"numerical with text", problemOutput{Question: "q", Subtype: SubtypeNumericalAnswer, Answers: []string{"about 5"}, Difficulty: "easy"}, "2 decimal places"},
 		{"numerical with minimum above maximum", problemOutput{Question: "q", Subtype: SubtypeNumericalAnswer, Answers: []string{"5", "2"}, Difficulty: "easy"}, "minimum"},
-		{"numerical with no answer", problemOutput{Question: "q", Subtype: SubtypeNumericalAnswer, Difficulty: "easy"}, "one value"},
 	}
 
 	for _, test := range tests {
@@ -517,9 +515,11 @@ func TestSchemaFieldOrderPutsTheWorkingBeforeTheAnswers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode schema: %v", err)
 	}
+	// the problem's fields, which come after the answer key's in the encoded schema, whose keys are sorted
 	schema := string(encoded)
+	schema = schema[strings.Index(schema, `"problems":`):]
 
-	order := []string{`"question":`, `"subtype":`, `"options":`, `"answer_source":`, `"solution":`, `"answers":`,
+	order := []string{`"number":`, `"question":`, `"subtype":`, `"options":`, `"answer_source":`, `"solution":`, `"answers":`,
 		`"difficulty":`, `"topic_ids":`, `"skill_ids":`}
 	previous := -1
 	for _, key := range order {
@@ -537,6 +537,20 @@ func TestSchemaFieldOrderPutsTheWorkingBeforeTheAnswers(t *testing.T) {
 	}
 }
 
+// An answers-and-solutions section restates questions, and read on its own, a chunk would turn each of those into a
+// new problem. The prompts must say that none of them is one.
+func TestPromptsSayThatAnswersAndSolutionsAreNotProblems(t *testing.T) {
+	for _, want := range []string{"Answer keys", "Never turn an answer, a solution or an explanation into a problem", "return an empty list of problems",
+		"answer_key", "Never work out an answer yourself"} {
+		if !strings.Contains(systemPrompt, want) {
+			t.Errorf("the system prompt is missing %q", want)
+		}
+	}
+	if prompt := userPrompt(testTaxonomy, Scope{FirstPage: 5, OwnPages: 2}); !strings.Contains(prompt, "no problems to extract") {
+		t.Errorf("a chunk's prompt should say that answer pages hold nothing to extract:\n%s", prompt)
+	}
+}
+
 // A chunk of a longer document is told which pages are its own, so that every problem is read once.
 func TestUserPromptTellsTheChunkWhichPagesAreItsOwn(t *testing.T) {
 	tests := []struct {
@@ -547,12 +561,12 @@ func TestUserPromptTellsTheChunkWhichPagesAreItsOwn(t *testing.T) {
 	}{
 		{"the whole document", Scope{}, nil, []string{"part of a longer document"}},
 		{"the first chunk", Scope{FirstPage: 1, OwnPages: 2, Lookahead: true},
-			[]string{"first 2 page(s) are pages 1 to 2", "page 3 of the document", "Do not extract any problem that begins on that page"},
-			[]string{"end of a problem that began on the page before"}},
+			[]string{"first 2 page(s) are pages 1 to 2", "page 3 of the document", "Do not extract any problem or entry that begins on that page"},
+			[]string{"end of a problem or answer-key entry that began on the page before"}},
 		{"a middle chunk", Scope{FirstPage: 5, OwnPages: 2, Lookahead: true},
-			[]string{"pages 5 to 6", "page 7 of the document", "end of a problem that began on the page before"}, nil},
+			[]string{"pages 5 to 6", "page 7 of the document", "end of a problem or answer-key entry that began on the page before"}, nil},
 		{"the last chunk", Scope{FirstPage: 9, OwnPages: 1},
-			[]string{"pages 9 to 9", "end of a problem that began on the page before"},
+			[]string{"pages 9 to 9", "end of a problem or answer-key entry that began on the page before"},
 			[]string{"is only there so that you can finish"}},
 	}
 	for _, test := range tests {
@@ -567,5 +581,167 @@ func TestUserPromptTellsTheChunkWhichPagesAreItsOwn(t *testing.T) {
 				t.Errorf("%s: the prompt should not say %q", test.name, not)
 			}
 		}
+	}
+}
+
+// A problem with no answer printed with it is not refused: its answer may be in the key, or the model is asked.
+func TestExtractLeavesAProblemWithoutAnAnswerPending(t *testing.T) {
+	tests := map[string]problemOutput{
+		"multiple choice": func() problemOutput {
+			problem := validSingleChoice()
+			problem.Number, problem.Answers, problem.AnswerSource = "Q7.", nil, "none"
+			return problem
+		}(),
+		"integer":   {Number: "7", Question: "q", Subtype: SubtypeIntegerType, Difficulty: "easy", AnswerSource: "none"},
+		"numerical": {Number: "7", Question: "q", Subtype: SubtypeNumericalAnswer, Difficulty: "easy", Answers: []string{" "}},
+	}
+	for name, problem := range tests {
+		t.Run(name, func(t *testing.T) {
+			extractor, _ := extractorReturning(t, answerWith(t, problem))
+
+			result, err := extractor.Extract(context.Background(), []byte("%PDF-"), testTaxonomy, Scope{})
+
+			if err != nil || len(result.Problems) != 1 || len(result.Rejected) != 0 {
+				t.Fatalf("got %d problems and %d rejected, err %v", len(result.Problems), len(result.Rejected), err)
+			}
+			got := result.Problems[0]
+			if !got.Pending || got.AnswerSolved || got.Number != 7 || len(meta(got).Answers) != 0 {
+				t.Errorf("want a pending problem numbered 7 with no answers: %+v", got)
+			}
+		})
+	}
+}
+
+// Its options are still checked, since they are not going to change when the answer is found.
+func TestPendingProblemStillNeedsValidOptions(t *testing.T) {
+	problem := validSingleChoice()
+	problem.Answers, problem.Options = nil, []string{"Only"}
+	extractor, _ := extractorReturning(t, answerWith(t, problem))
+
+	result, _ := extractor.Extract(context.Background(), []byte("%PDF-"), testTaxonomy, Scope{})
+
+	if len(result.Problems) != 0 || len(result.Rejected) != 1 || !strings.Contains(result.Rejected[0].Reason, "between 2 and 10") {
+		t.Errorf("got %+v", result)
+	}
+}
+
+// The answer key of a chunk is returned even when the chunk holds no problem, as with an "Answers and
+// Solutions" section.
+func TestExtractReadsTheEntriesOfAnAnswerKey(t *testing.T) {
+	key := `{"problems":[],"answer_key":[{"number":"3.","solution":"Because.","answers":["(4)"]},{"number":"x","answers":["B"]},{"number":"4","answers":["B"]}]}`
+	extractor, _ := extractorReturning(t, replyWith(t, "stop", key))
+
+	result, err := extractor.Extract(context.Background(), []byte("%PDF-"), testTaxonomy, Scope{FirstPage: 6, OwnPages: 2})
+
+	if err != nil || len(result.Problems) != 0 {
+		t.Fatalf("problems %d, err %v", len(result.Problems), err)
+	}
+	want := []KeyEntry{{Number: 3, Answers: []string{"(4)"}, Solution: "Because."}, {Number: 4, Answers: []string{"B"}}}
+	if len(result.Key) != 2 || result.Key[0].Number != want[0].Number || result.Key[0].Solution != "Because." ||
+		!slices.Equal(result.Key[0].Answers, want[0].Answers) || result.Key[1].Number != 4 {
+		t.Errorf("key = %+v, want %+v (an entry with no number is dropped)", result.Key, want)
+	}
+}
+
+// An answer key prints the options of a problem as 1, 2, 3, 4 or as letters; the options are labelled by
+// position, so both mean the same option.
+func TestAnAnswerFoundLaterCanBeALetterOrAnOptionNumber(t *testing.T) {
+	pending := func() Extracted {
+		problem := validSingleChoice()
+		problem.Answers, problem.AnswerSource = nil, "none"
+		built, _ := buildProblem(problem, idSet(testTaxonomy.Topics), idSet(testTaxonomy.Skills))
+		return *built
+	}
+	for _, answer := range []string{"B", "b", "2", "(2)", "(b)"} {
+		completed, reason := pending().withAnswer([]string{answer}, "Because.", false, testTaxonomy)
+		if reason != "" || !slices.Equal(meta(*completed).Answers, []string{"2"}) || completed.AnswerSolved || completed.Pending {
+			t.Errorf("answer %q: %+v, %q", answer, completed, reason)
+		}
+		if solutionOf(*completed) != "<p>Because.</p>" {
+			t.Errorf("answer %q: the solution is %q", answer, solutionOf(*completed))
+		}
+	}
+	for _, answer := range []string{"5", "0", "E", "Newton"} {
+		if _, reason := pending().withAnswer([]string{answer}, "", false, testTaxonomy); !strings.Contains(reason, "not one of the options") {
+			t.Errorf("answer %q should not fit four options: %q", answer, reason)
+		}
+	}
+	if solved, _ := pending().withAnswer([]string{"A"}, "", true, testTaxonomy); !solved.AnswerSolved {
+		t.Errorf("an answer from the model is marked as solved")
+	}
+}
+
+// Solving sends the questions as text, with no PDF, and gives each answer back in the order asked.
+func TestSolveAnswersQuestionsAsText(t *testing.T) {
+	answers := `{"answers":[{"question":2,"solution":"Two.","answers":["3"]},{"question":1,"solution":"One.","answers":["B"," "]}]}`
+	extractor, sent := extractorReturning(t, replyWith(t, "stop", answers))
+
+	worked, err := extractor.Solve(context.Background(), []Question{
+		{Subtype: SubtypeMCQSingleAnswer, Text: "Pick one.", Options: []string{"x", "y"}},
+		{Subtype: SubtypeIntegerType, Text: "How many?"},
+	})
+
+	if err != nil || len(worked) != 2 {
+		t.Fatalf("worked %+v, err %v", worked, err)
+	}
+	if !slices.Equal(worked[0].Answers, []string{"B"}) || worked[0].Solution != "One." || !slices.Equal(worked[1].Answers, []string{"3"}) {
+		t.Errorf("answers are not in the order asked: %+v", worked)
+	}
+	for _, want := range []string{"Pick one.", "B. y", "How many?", `"json_schema"`} {
+		if !strings.Contains(sent.body, want) {
+			t.Errorf("the request is missing %q: %s", want, sent.body)
+		}
+	}
+	if strings.Contains(sent.body, "application/pdf") {
+		t.Errorf("no PDF should be sent to work out answers")
+	}
+}
+
+func TestSolveLeavesAQuestionUnansweredWhenTheModelSkipsIt(t *testing.T) {
+	extractor, _ := extractorReturning(t, replyWith(t, "stop", `{"answers":[{"question":1,"solution":"","answers":[]}]}`))
+
+	worked, err := extractor.Solve(context.Background(), []Question{{Subtype: SubtypeIntegerType, Text: "a"}, {Subtype: SubtypeIntegerType, Text: "b"}})
+
+	if err != nil || len(worked) != 2 || len(worked[0].Answers) != 0 || len(worked[1].Answers) != 0 {
+		t.Errorf("worked %+v, err %v", worked, err)
+	}
+}
+
+func TestSolveReportsFailures(t *testing.T) {
+	extractor, _ := extractorReturning(t, replyWith(t, "length", `{"answers":[`))
+	if _, err := extractor.Solve(context.Background(), []Question{{Subtype: SubtypeIntegerType, Text: "a"}}); !errors.Is(err, ErrTooLong) {
+		t.Errorf("a cut-off answer: err = %v", err)
+	}
+	extractor, _ = extractorReturning(t, replyWith(t, "stop", "not json"))
+	if _, err := extractor.Solve(context.Background(), []Question{{Subtype: SubtypeIntegerType, Text: "a"}}); err == nil {
+		t.Errorf("an answer that is not JSON should be an error")
+	}
+}
+
+// Questions are sent a few at a time, so a long list is several requests.
+func TestSolveSendsLongListsInBatches(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(responseWriter http.ResponseWriter, request *http.Request) {
+		requests++
+		body, _ := io.ReadAll(request.Body)
+		count := strings.Count(string(body), "\\nQuestion ")
+		var items []string
+		for i := 1; i <= count; i++ {
+			items = append(items, `{"question":`+string(rune('0'+i))+`,"solution":"s","answers":["1"]}`)
+		}
+		text, _ := json.Marshal(`{"answers":[` + strings.Join(items, ",") + `]}`)
+		_, _ = responseWriter.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"content":` + string(text) + `}}]}`))
+	}))
+	defer server.Close()
+	extractor := &OpenRouterExtractor{apiKey: "k", model: DefaultModel, baseURL: server.URL, client: server.Client()}
+
+	questions := make([]Question, 6)
+	for i := range questions {
+		questions[i] = Question{Subtype: SubtypeIntegerType, Text: "q"}
+	}
+	worked, err := extractor.Solve(context.Background(), questions)
+
+	if err != nil || requests != 2 || len(worked) != 6 || len(worked[5].Answers) != 1 {
+		t.Errorf("requests %d, worked %d, err %v", requests, len(worked), err)
 	}
 }

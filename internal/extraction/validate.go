@@ -15,6 +15,7 @@ import (
 
 // problemOutput is one problem as the model returns it, before anything has been checked.
 type problemOutput struct {
+	Number       string   `json:"number"`
 	Question     string   `json:"question"`
 	Subtype      string   `json:"subtype"`
 	Options      []string `json:"options"`
@@ -27,14 +28,23 @@ type problemOutput struct {
 	AnswerSource string   `json:"answer_source"`
 }
 
+// keyOutput is one entry of an answer key as the model returns it.
+type keyOutput struct {
+	Number   string   `json:"number"`
+	Solution string   `json:"solution"`
+	Answers  []string `json:"answers"`
+}
+
 type output struct {
-	Problems []problemOutput `json:"problems"`
+	Problems  []problemOutput `json:"problems"`
+	AnswerKey []keyOutput     `json:"answer_key"`
 }
 
 const previewRunes = 90
 
 var (
 	integerPattern = regexp.MustCompile(`^-?\d+$`)
+	digitsPattern  = regexp.MustCompile(`\d+`)
 	// the editor accepts at most 2 decimal places in a numerical answer
 	numberPattern    = regexp.MustCompile(`^-?\d+(\.\d{1,2})?$`)
 	blankLinePattern = regexp.MustCompile(`\n\s*\n`)
@@ -59,7 +69,62 @@ func buildResult(out output, taxonomy Taxonomy) *Result {
 		}
 		result.Problems = append(result.Problems, *problem)
 	}
+	for _, entry := range out.AnswerKey {
+		if number := printedNumber(entry.Number); number > 0 {
+			result.Key = append(result.Key, KeyEntry{Number: number, Answers: entry.Answers, Solution: entry.Solution})
+		}
+	}
 	return result
+}
+
+// printedNumber is the number in a label such as "7", "Q7." or "7)", and 0 when there is none.
+func printedNumber(label string) int {
+	digits := digitsPattern.FindString(label)
+	if digits == "" || len(digits) > 5 {
+		return 0
+	}
+	number := 0
+	for _, digit := range digits {
+		number = number*10 + int(digit-'0')
+	}
+	return number
+}
+
+// answered is how many answers the model gave, ignoring empty ones.
+func answered(answers []string) []string {
+	var given []string
+	for _, answer := range answers {
+		if strings.TrimSpace(answer) != "" {
+			given = append(given, answer)
+		}
+	}
+	return given
+}
+
+// withAnswer builds the problem again with an answer found later, in the answer key or by the model. The problem
+// is checked as strictly as one that came with its answer, so an answer that does not fit is refused, with the
+// reason.
+func (e Extracted) withAnswer(answers []string, solution string, solved bool, taxonomy Taxonomy) (*Extracted, string) {
+	raw := e.raw
+	raw.Answers = answers
+	if strings.TrimSpace(solution) != "" {
+		raw.Solution = solution
+	}
+	raw.AnswerSource = "pdf"
+	if solved {
+		raw.AnswerSource = "solved"
+	}
+	completed, reason := buildProblem(raw, idSet(taxonomy.Topics), idSet(taxonomy.Skills))
+	if reason != "" {
+		return nil, reason
+	}
+	completed.Pages = e.Pages
+	return completed, ""
+}
+
+// question is what the model is asked to work out for a pending problem.
+func (e Extracted) question() Question {
+	return Question{Subtype: e.raw.Subtype, Text: e.raw.Question, Options: e.raw.Options}
 }
 
 func buildProblem(raw problemOutput, topicIDs, skillIDs map[int16]bool) (*Extracted, string) {
@@ -74,15 +139,27 @@ func buildProblem(raw problemOutput, topicIDs, skillIDs map[int16]bool) (*Extrac
 		return nil, fmt.Sprintf("The difficulty %q is not valid.", raw.Difficulty)
 	}
 
+	// A problem with no answer is not refused: the answer may be in the answer key, or the model may be asked for
+	// it. Its options are still checked, since they are not going to change.
+	pending := len(answered(raw.Answers)) == 0
+	raw.Answers = answered(raw.Answers)
+
 	var options, answers []string
 	var reason string
 	switch raw.Subtype {
 	case SubtypeMCQSingleAnswer, SubtypeMCQMultipleAnswer, SubtypeMatrixMatch:
-		options, answers, reason = choiceFields(raw)
+		options, reason = choiceOptions(raw)
+		if reason == "" && !pending {
+			answers, reason = choiceAnswers(raw)
+		}
 	case SubtypeIntegerType:
-		answers, reason = integerAnswer(raw)
+		if !pending {
+			answers, reason = integerAnswer(raw)
+		}
 	case SubtypeNumericalAnswer:
-		answers, reason = numericalAnswer(raw)
+		if !pending {
+			answers, reason = numericalAnswer(raw)
+		}
 	}
 	if reason != "" {
 		return nil, reason
@@ -110,30 +187,44 @@ func buildProblem(raw problemOutput, topicIDs, skillIDs map[int16]bool) (*Extrac
 			SkillIDs:        keepKnown(raw.SkillIDs, skillIDs),
 		},
 		HasFigure:    raw.HasFigure,
-		AnswerSolved: raw.AnswerSource == "solved",
+		AnswerSolved: !pending && raw.AnswerSource == "solved",
+		Number:       printedNumber(raw.Number),
+		Pending:      pending,
+		raw:          raw,
 	}, ""
 }
 
-// choiceFields checks the options and the answer letters of a multiple choice problem. The answers are turned
-// into option numbers from 1 in ascending order, as the editor saves them.
-func choiceFields(raw problemOutput) (options []string, answers []string, reason string) {
+// choiceOptions checks the options of a multiple choice problem and turns them into HTML.
+func choiceOptions(raw problemOutput) (options []string, reason string) {
 	if len(raw.Options) < 2 || len(raw.Options) > maxOptions {
-		return nil, nil, fmt.Sprintf("It has %d options; between 2 and %d are needed.", len(raw.Options), maxOptions)
+		return nil, fmt.Sprintf("It has %d options; between 2 and %d are needed.", len(raw.Options), maxOptions)
 	}
 	for position, option := range raw.Options {
 		if strings.TrimSpace(option) == "" {
-			return nil, nil, fmt.Sprintf("Option %c is empty.", 'A'+position)
+			return nil, fmt.Sprintf("Option %c is empty.", 'A'+position)
 		}
 		options = append(options, optionToHTML(option))
 	}
+	return options, ""
+}
 
+// choiceAnswers turns the answers of a multiple choice problem into option numbers from 1 in ascending order, as
+// the editor saves them. An answer is the letter of an option, or its number as an answer key prints it: options
+// are labelled by position, so "B" and "2" both mean the second.
+func choiceAnswers(raw problemOutput) (answers []string, reason string) {
 	var numbers []int
 	for _, answer := range raw.Answers {
-		letter := strings.ToUpper(strings.Trim(strings.TrimSpace(answer), "().[] "))
-		if len(letter) != 1 || letter[0] < 'A' || int(letter[0]-'A') >= len(raw.Options) {
-			return nil, nil, fmt.Sprintf("The answer %q is not one of the options.", answer)
+		label := strings.ToUpper(strings.Trim(strings.TrimSpace(answer), "().[] "))
+		number := 0
+		switch {
+		case len(label) == 1 && label[0] >= 'A' && label[0] <= 'Z':
+			number = int(label[0]-'A') + 1
+		case integerPattern.MatchString(label) && len(label) <= 2:
+			number = printedNumber(label)
 		}
-		number := int(letter[0]-'A') + 1
+		if number < 1 || number > len(raw.Options) {
+			return nil, fmt.Sprintf("The answer %q is not one of the options.", answer)
+		}
 		if !slices.Contains(numbers, number) {
 			numbers = append(numbers, number)
 		}
@@ -141,15 +232,15 @@ func choiceFields(raw problemOutput) (options []string, answers []string, reason
 	slices.Sort(numbers)
 
 	if len(numbers) == 0 {
-		return nil, nil, "It has no answer."
+		return nil, "It has no answer."
 	}
 	if raw.Subtype == SubtypeMCQSingleAnswer && len(numbers) != 1 {
-		return nil, nil, "A single answer problem must have exactly one answer."
+		return nil, "A single answer problem must have exactly one answer."
 	}
 	for _, number := range numbers {
 		answers = append(answers, fmt.Sprint(number))
 	}
-	return options, answers, ""
+	return answers, ""
 }
 
 func integerAnswer(raw problemOutput) ([]string, string) {

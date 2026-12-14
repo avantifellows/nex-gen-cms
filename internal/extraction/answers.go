@@ -1,0 +1,151 @@
+package extraction
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"sync"
+)
+
+// solveBatchSize is how many problems one request to work out answers holds. The model thinks about each of
+// them, so a small batch keeps one request short and loses less when it fails.
+const solveBatchSize = 4
+
+// applyKey gives each problem without an answer the answer that the PDF's key has under its number. Problems and
+// entries are paired in the order they appear: the second problem numbered 1 gets the second entry numbered 1,
+// so a paper whose numbering starts again in each section is still matched. An answer that does not fit its
+// problem is not hidden; the problem is listed as rejected, with the reason.
+func applyKey(problems []Extracted, rejected []Rejected, key []KeyEntry, taxonomy Taxonomy) ([]Extracted, []Rejected) {
+	entries := map[int][]KeyEntry{}
+	for _, entry := range key {
+		entries[entry.Number] = append(entries[entry.Number], entry)
+	}
+
+	seen := map[int]int{} // how many problems of each number have been met
+	kept := problems[:0:0]
+	for _, problem := range problems {
+		position := seen[problem.Number]
+		seen[problem.Number]++
+
+		if !problem.Pending || problem.Number == 0 || position >= len(entries[problem.Number]) {
+			kept = append(kept, problem)
+			continue
+		}
+		entry := entries[problem.Number][position]
+		if len(answered(entry.Answers)) == 0 {
+			kept = append(kept, problem) // a solution with no answer to read: the model answers it
+			continue
+		}
+
+		completed, reason := problem.withAnswer(entry.Answers, entry.Solution, false, taxonomy)
+		if reason != "" {
+			rejected = append(rejected, rejectedProblem(problem, "The answer in the PDF does not fit: "+reason))
+			continue
+		}
+		kept = append(kept, *completed)
+	}
+	return kept, rejected
+}
+
+func rejectedProblem(problem Extracted, reason string) Rejected {
+	return Rejected{Number: problem.Number, Pages: problem.Pages, Reason: reason, Preview: preview(problem.raw.Question)}
+}
+
+// solve asks the model for the answers of the problems that no answer was found for, and marks them as solved by
+// the model. A problem that depends on a figure is not solved, since the model would only see its description and
+// guess; it is listed as rejected instead.
+func (j *Jobs) solve(running *job, problems []Extracted, rejected []Rejected) ([]Extracted, []Rejected) {
+	var pending []int // indexes into problems
+	dropped := map[int]bool{}
+	for index, problem := range problems {
+		if !problem.Pending {
+			continue
+		}
+		if problem.HasFigure {
+			rejected = append(rejected, rejectedProblem(problem, "The PDF gives no answer, and the problem depends on a figure, so it cannot be worked out from its text."))
+			dropped[index] = true
+			continue
+		}
+		pending = append(pending, index)
+	}
+	running.setSolveTotal(len(pending))
+
+	type outcome struct {
+		worked []Worked
+		err    error
+	}
+	outcomes := make([]outcome, (len(pending)+solveBatchSize-1)/solveBatchSize)
+
+	var wait sync.WaitGroup
+	slots := make(chan struct{}, j.parallel)
+	for batch := range outcomes {
+		first := batch * solveBatchSize
+		indexes := pending[first:min(first+solveBatchSize, len(pending))]
+		wait.Add(1)
+		slots <- struct{}{}
+		go func() {
+			defer wait.Done()
+			defer func() { <-slots }()
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					log.Printf("bulk upload: working out answers panicked: %v", recovered)
+					outcomes[batch] = outcome{err: fmt.Errorf("working out the answers failed unexpectedly")}
+				}
+				running.addSolved(len(indexes))
+			}()
+
+			questions := make([]Question, len(indexes))
+			for i, index := range indexes {
+				questions[i] = problems[index].question()
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), j.chunkTimeout)
+			defer cancel()
+			worked, err := j.extractor.Solve(ctx, questions)
+			if err != nil {
+				log.Printf("bulk upload: working out answers: %v", err)
+			}
+			outcomes[batch] = outcome{worked: worked, err: err}
+		}()
+	}
+	wait.Wait()
+
+	for batch, result := range outcomes {
+		first := batch * solveBatchSize
+		for i, index := range pending[first:min(first+solveBatchSize, len(pending))] {
+			problem := problems[index]
+			reason := "The PDF gives no answer, and the model could not work one out."
+			if result.err != nil {
+				reason = "The PDF gives no answer, and working it out failed. Try uploading it again."
+			} else if i < len(result.worked) && len(result.worked[i].Answers) > 0 {
+				completed, why := problem.withAnswer(result.worked[i].Answers, result.worked[i].Solution, true, running.taxonomy)
+				if why == "" {
+					problems[index] = *completed
+					continue
+				}
+				reason = "The PDF gives no answer, and the model's answer does not fit: " + why
+			}
+			rejected = append(rejected, rejectedProblem(problem, reason))
+			dropped[index] = true
+		}
+	}
+
+	kept := problems[:0:0]
+	for index, problem := range problems {
+		if !dropped[index] {
+			kept = append(kept, problem)
+		}
+	}
+	return kept, rejected
+}
+
+func (r *job) setSolveTotal(total int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.solveTotal = total
+}
+
+func (r *job) addSolved(count int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.solveDone += count
+}

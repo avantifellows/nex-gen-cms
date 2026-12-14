@@ -2,9 +2,16 @@
      MathJax extension can typeset what arrives): with
      this progress again while it goes on, and with the problems that were read once it is done, which stops the asking. -->
 <div id="bulk-upload-progress" class="space-y-2" role="status"
-    hx-get="/chapter/bulk-upload/progress?job={{ .ID }}" hx-trigger="every 2s"
+    hx-get="/chapter/bulk-upload/progress?job={{ .ID }}" hx-trigger="every 5s"
     hx-include="unset" hx-disabled-elt="this">
-    {{ if .Total }}
+    {{ if .SolveTotal }}
+    <p class="text-sm text-ink">
+        The PDF gives no answer for {{ .SolveTotal }} problem{{ if ne .SolveTotal 1 }}s{{ end }}. Working them out: {{ .SolveDone }} of {{ .SolveTotal }} done.
+    </p>
+    <div class="h-2 w-full rounded bg-border overflow-hidden" aria-hidden="true">
+        <div class="h-2 bg-primary" style="width: {{ .Percent }}%"></div>
+    </div>
+    {{ else if .Total }}
     <p class="text-sm text-ink">
         Reading {{ .FileName }} ({{ .TotalPages }} page{{ if ne .TotalPages 1 }}s{{ end }}): {{ .Done }} of {{ .Total }} parts done.
     </p>

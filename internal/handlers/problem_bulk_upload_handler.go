@@ -75,6 +75,10 @@ type bulkUploadProgress struct {
 	Total      int // chunks; 0 while the PDF is being cut up
 	Done       int
 	Percent    int
+	// SolveTotal is how many problems the PDF gives no answer for, once everything is read; those are worked out
+	// by the model, which is what the bar shows from then on.
+	SolveTotal int
+	SolveDone  int
 }
 
 // bulkUploadRow is a problem read from the PDF, as the result table shows it.
@@ -257,6 +261,10 @@ func renderBulkUploadSnapshot(responseWriter http.ResponseWriter, snapshot *extr
 		}
 		if progress.Total > 0 {
 			progress.Percent = progress.Done * 100 / progress.Total
+		}
+		if snapshot.SolveTotal > 0 {
+			progress.SolveTotal, progress.SolveDone = snapshot.SolveTotal, snapshot.SolveDone
+			progress.Percent = progress.SolveDone * 100 / progress.SolveTotal
 		}
 		views.ExecuteTemplate(bulkUploadProgressTemplate, responseWriter, progress, nil)
 		return
