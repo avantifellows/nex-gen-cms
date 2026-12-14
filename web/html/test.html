@@ -4,7 +4,10 @@
         <button class="btn-ghost btn-sm" onclick="window.history.back()">
             <i class="fa-solid fa-chevron-left"></i> Back
         </button>
-        <h3 class="ml-4 text-lg font-bold uppercase tracking-wide text-ink">{{ (index .TestPtr.Name 0).Resource }}</h3>
+        <div class="ml-4">
+            <h3 class="text-lg font-bold uppercase tracking-wide text-ink">{{ (index .TestPtr.Name 0).Resource }}</h3>
+            <div class="text-base font-mono text-danger">{{ .TestPtr.Code }}</div>
+        </div>
         <select id="lang-select" class="ml-4 border border-border rounded px-2 py-1 text-sm bg-bg-card" onchange="switchLang(this.value)" style="display:none">
             {{ range langCodes }}
             <option value="{{ . }}">{{ langName . }}</option>
