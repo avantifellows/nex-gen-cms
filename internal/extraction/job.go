@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -132,6 +133,7 @@ type job struct {
 	solveTotal int
 	solveDone  int
 	finished   bool
+	saving     bool
 	err        error
 	problems   []Extracted
 	rejected   []Rejected
@@ -180,6 +182,51 @@ func (j *Jobs) Get(id, owner string) (*Snapshot, bool) {
 		SolveTotal: found.solveTotal, SolveDone: found.solveDone,
 		Problems: found.problems, Rejected: found.rejected, Taxonomy: found.taxonomy,
 	}, true
+}
+
+// ErrNotReady, ErrSaving and ErrJobGone are why BeginSave says no.
+var (
+	ErrJobGone  = errors.New("the upload is no longer available")
+	ErrNotReady = errors.New("the PDF has not been read yet")
+	ErrSaving   = errors.New("the problems are already being saved")
+)
+
+// BeginSave claims the right to save the problems of a finished job, so that a double click or a second tab does not
+// save them twice at the same moment. EndSave gives it back. Saving the same problems again later is safe, because the
+// similarity check finds what was saved already.
+func (j *Jobs) BeginSave(id, owner string) (*Snapshot, error) {
+	j.mu.Lock()
+	found, ok := j.jobs[id]
+	j.mu.Unlock()
+	if !ok || found.owner != owner {
+		return nil, ErrJobGone
+	}
+	found.mu.Lock()
+	defer found.mu.Unlock()
+	switch {
+	case !found.finished || found.err != nil:
+		return nil, ErrNotReady
+	case found.saving:
+		return nil, ErrSaving
+	}
+	found.saving = true
+	return &Snapshot{
+		ID: found.id, Info: found.info, TotalPages: found.totalPages, Finished: true,
+		Problems: found.problems, Rejected: found.rejected, Taxonomy: found.taxonomy,
+	}, nil
+}
+
+// EndSave ends what BeginSave began.
+func (j *Jobs) EndSave(id string) {
+	j.mu.Lock()
+	found, ok := j.jobs[id]
+	j.mu.Unlock()
+	if !ok {
+		return
+	}
+	found.mu.Lock()
+	found.saving = false
+	found.mu.Unlock()
 }
 
 func (j *Jobs) dropOldJobs() {

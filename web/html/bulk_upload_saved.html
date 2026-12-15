@@ -1,0 +1,24 @@
+<!-- What the Save button swaps into the place below it. -->
+<div class="space-y-3 text-sm">
+    <p id="bulk-upload-saved" class="text-ink">
+        {{ if .Saved }}Saved {{ .Saved }} problem{{ if ne .Saved 1 }}s{{ end }}, each tagged "needs verification".{{ else }}No problems were saved.{{ end }}
+    </p>
+
+    {{ if .Duplicates }}
+    <div id="bulk-upload-duplicates">
+        <p class="text-ink-muted">Left out because this curriculum has them already:</p>
+        <ul class="list-disc ml-6 text-ink-muted">
+            {{ range .Duplicates }}<li>Problem {{ .Number }}: {{ .Detail }}</li>{{ end }}
+        </ul>
+    </div>
+    {{ end }}
+
+    {{ if .Failed }}
+    <div id="bulk-upload-save-failed" role="alert">
+        <p class="text-danger">{{ len .Failed }} problem{{ if ne (len .Failed) 1 }}s{{ end }} could not be saved:</p>
+        <ul class="list-disc ml-6 text-ink-muted">
+            {{ range .Failed }}<li>Problem {{ .Number }}: {{ .Detail }}</li>{{ end }}
+        </ul>
+    </div>
+    {{ end }}
+</div>

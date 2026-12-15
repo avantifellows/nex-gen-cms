@@ -53,6 +53,21 @@
             </tbody>
         </table>
     </div>
+
+    <!-- Saving is a request of its own, not the form's upload: it sends the same chapter, curriculum, grade and
+         subject as text, and the answer goes below the button. The button goes away once the problems are saved. -->
+    <div id="bulk-upload-save" class="space-y-3">
+        <button id="bulk-upload-save-btn" type="button" class="btn-primary"
+            hx-post="/chapter/bulk-upload/save?job={{ .JobID }}"
+            hx-include="#curriculum-dropdown, #grade-dropdown, #subject-dropdown, [name=chapter_id]"
+            hx-encoding="application/x-www-form-urlencoded" hx-target="#bulk-upload-save-outcome" hx-swap="innerHTML"
+            hx-disabled-elt="this"
+            hx-on::after-request="if (event.detail.xhr.status === 200) this.hidden = true">
+            Save {{ len .Problems }} problem{{ if ne (len .Problems) 1 }}s{{ end }} to this chapter
+        </button>
+        <p class="text-xs text-ink-muted">They are saved with the tag "needs verification", so that someone checks them.</p>
+        <div id="bulk-upload-save-outcome" aria-live="polite"></div>
+    </div>
     {{ end }}
 
     {{ if .Failed }}

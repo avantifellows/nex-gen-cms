@@ -52,6 +52,7 @@ var pdfSignature = []byte("%PDF-")
 // bulkUploadResult is what the bulk upload form shows below itself: an error, or what was read from the PDF.
 type bulkUploadResult struct {
 	Error      string
+	JobID      string
 	FileName   string
 	Size       string
 	TotalPages int
@@ -276,6 +277,7 @@ func renderBulkUploadSnapshot(responseWriter http.ResponseWriter, snapshot *extr
 		return
 	}
 	result := bulkUploadResult{
+		JobID:      snapshot.ID,
 		FileName:   snapshot.Info.FileName,
 		Size:       fmt.Sprintf("%.1f MB", float64(snapshot.Info.SizeBytes)/(1<<20)),
 		TotalPages: snapshot.TotalPages,
