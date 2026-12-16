@@ -79,6 +79,14 @@ func NewProblemsHandler(problemsService *services.Service[models.Problem],
 	return h
 }
 
+// CropFigures makes the bulk upload crop the figures out of the PDFs, so that problems carry their pictures. It does
+// nothing when PDFs cannot be read at all.
+func (h *ProblemsHandler) CropFigures(finder extraction.FigureFinder) {
+	if h.jobs != nil {
+		h.jobs.WithFigureFinder(finder)
+	}
+}
+
 func (h *ProblemsHandler) GetProblem(responseWriter http.ResponseWriter, request *http.Request) {
 	selectedProblemPtr, code, err := h.getProblem(request.URL.Query(), true)
 	if err != nil {

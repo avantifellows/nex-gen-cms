@@ -123,8 +123,14 @@ func (e Extracted) withAnswer(answers []string, solution string, solved bool, ta
 }
 
 // question is what the model is asked to work out for a pending problem.
-func (e Extracted) question() Question {
-	return Question{Subtype: e.raw.Subtype, Text: e.raw.Question, Options: e.raw.Options}
+func (e Extracted) question(figures map[int]Figure) Question {
+	question := Question{Subtype: e.raw.Subtype, Text: e.raw.Question, Options: e.raw.Options}
+	for _, number := range figureNumbers(e.raw.Question, e.raw.Options...) {
+		if figure, ok := figures[number]; ok {
+			question.Figures = append(question.Figures, figure)
+		}
+	}
+	return question
 }
 
 func buildProblem(raw problemOutput, topicIDs, skillIDs map[int16]bool) (*Extracted, string) {
@@ -299,7 +305,7 @@ func keepKnown(ids []int, known map[int16]bool) []int16 {
 }
 
 func preview(text string) string {
-	text = strings.Join(strings.Fields(text), " ")
+	text = strings.Join(strings.Fields(figureMarker.ReplaceAllString(text, "[figure]")), " ")
 	if utf8.RuneCountInString(text) <= previewRunes {
 		return text
 	}

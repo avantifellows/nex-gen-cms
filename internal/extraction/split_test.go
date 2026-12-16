@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -85,7 +86,7 @@ func TestSplitPDFCutsChunksWithOnePageOfLookahead(t *testing.T) {
 	if chunks[0].Pages() != "1-2" || chunks[3].Pages() != "7" {
 		t.Errorf("page labels = %q and %q", chunks[0].Pages(), chunks[3].Pages())
 	}
-	if scope := chunks[1].Scope(); scope != (Scope{FirstPage: 3, OwnPages: 2, Lookahead: true}) {
+	if scope := chunks[1].Scope(); !reflect.DeepEqual(scope, Scope{FirstPage: 3, OwnPages: 2, Lookahead: true}) {
 		t.Errorf("scope = %+v", scope)
 	}
 }

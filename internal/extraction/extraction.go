@@ -99,6 +99,8 @@ type Question struct {
 	Subtype string
 	Text    string
 	Options []string
+	// Figures are the pictures that the text refers to as [[figure N]], so that the model sees them.
+	Figures []Figure
 }
 
 // Worked is the model's own answer to a Question. Answers is empty when it could not give one.
@@ -115,6 +117,8 @@ type Scope struct {
 	// Lookahead is true when one more page follows them, only so that a problem that begins on the last own page
 	// can be finished.
 	Lookahead bool
+	// Figures are the figures found on the pages of the chunk, so that the model can say where each belongs.
+	Figures []Figure
 }
 
 // Extractor reads the problems of a PDF, or of a few pages of one, and works out the answers that the PDF does

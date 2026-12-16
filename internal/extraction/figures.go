@@ -1,0 +1,666 @@
+package extraction
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"html/template"
+	"image"
+	"image/png"
+	"log"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/avantifellows/nex-gen-cms/internal/models"
+)
+
+// A Figure is a picture, graph or diagram of the PDF, cropped out of its page. Pictures that the PDF holds as
+// drawings and not as images are found too, because they are cropped from the page as it looks, not extracted.
+type Figure struct {
+	// Number is how the model refers to it, [[figure 3]], counted from 1 over the whole PDF.
+	Number int
+	Page   int // of the whole PDF, from 1
+	// Where, Before and After tell the model which figure this is: where it sits on the page and the text around it.
+	Where  string
+	Before string
+	After  string
+	PNG    []byte
+
+	box [4]float64 // left, bottom, right, top, in PDF points with 0 at the bottom of the page
+}
+
+// FigureFinder finds the figures of a PDF.
+type FigureFinder interface {
+	Find(ctx context.Context, pdf []byte) ([]Figure, error)
+}
+
+// figureMarker is how a figure is written in the text of a problem, until it is turned into the picture.
+var figureMarker = regexp.MustCompile(`\[\[\s*figure\s+(\d+)\s*\]\]`)
+
+func marker(number int) string { return fmt.Sprintf("[[figure %d]]", number) }
+
+const (
+	// figureDPI is the resolution the pages are drawn at before a figure is cropped out of them.
+	figureDPI = 150
+	// figureGap is how far apart, in points, two pieces of a picture can be and still be one figure.
+	figureGap = 10.0
+	// smallestFigure is the side, in points, below which a piece is a line or a bullet and not a figure.
+	smallestFigure = 12.0
+	// cropPadding is added around a figure, as a fraction of its size, so that labels at its edge are kept.
+	cropPadding = 0.02
+	// hintTextRunes is how much of the text before and after a figure the model is told.
+	hintTextRunes = 90
+	findTimeout   = 6 * time.Minute
+	// repeatedOnPages is how many pages the same picture at the same place must be on to count as a watermark.
+	repeatedOnPages = 3
+	// tilingPieces is how many pictures of one height on a page, laid out as a grid, make a tiled watermark.
+	tilingPieces = 8
+)
+
+// layoutElement is one piece of the page as the layout tool reports it.
+type layoutElement struct {
+	Kind    string     // "paragraph", "picture", ...
+	Page    int        // from 1
+	Box     [4]float64 // left, bottom, right, top, in points
+	Content string
+}
+
+// ODLFigureFinder finds figures with OpenDataLoader, which says where the pictures and the text are on each page,
+// and draws the pages with Poppler's pdftoppm to crop the pictures out of them. Both are programs on the server:
+// Python with opendataloader-pdf and Java, and poppler-utils. Without them nothing is found.
+type ODLFigureFinder struct {
+	script string
+	python string
+	ppm    string
+}
+
+// NewODLFigureFinder returns the finder, or nil, logging why, when a program it needs is missing, so that PDFs
+// are still read, with their figures described in words.
+func NewODLFigureFinder() *ODLFigureFinder {
+	script, err := findScript()
+	if err != nil {
+		log.Printf("bulk upload: figures are not cropped from PDFs: %v", err)
+		return nil
+	}
+	python := pythonWithODL()
+	ppm, ppmErr := exec.LookPath("pdftoppm")
+	if python == "" || ppmErr != nil {
+		log.Printf("bulk upload: figures are not cropped from PDFs: python3 with opendataloader-pdf, and pdftoppm (poppler-utils), are needed")
+		return nil
+	}
+	return &ODLFigureFinder{script: script, python: python, ppm: ppm}
+}
+
+// pythonWithODL finds a Python that has OpenDataLoader installed, since a machine can have several, some of
+// them only stubs.
+func pythonWithODL() string {
+	for _, name := range []string{"python3", "python"} {
+		path, err := exec.LookPath(name)
+		if err != nil {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		err = exec.CommandContext(ctx, path, "-c", "import opendataloader_pdf").Run()
+		cancel()
+		if err == nil {
+			return path
+		}
+	}
+	return ""
+}
+
+// findScript locates scripts/odl_extract.py, in the working directory or the one above it.
+func findScript() (string, error) {
+	dir, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	for _, base := range []string{dir, filepath.Dir(dir)} {
+		path := filepath.Join(base, "scripts", "odl_extract.py")
+		if _, err := os.Stat(path); err == nil {
+			return path, nil
+		}
+	}
+	return "", fmt.Errorf("scripts/odl_extract.py is not there")
+}
+
+// Find returns the figures of the PDF, in the order of the pages.
+func (f *ODLFigureFinder) Find(ctx context.Context, pdf []byte) ([]Figure, error) {
+	ctx, cancel := context.WithTimeout(ctx, findTimeout)
+	defer cancel()
+
+	dir, err := os.MkdirTemp("", "figures-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "input.pdf")
+	if err := os.WriteFile(path, pdf, 0o600); err != nil {
+		return nil, err
+	}
+
+	elements, err := f.layout(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	figures := figuresOf(elements)
+
+	// draw each page that has a figure once, and crop the figures out of it
+	pages := map[int][]int{}
+	for index, figure := range figures {
+		pages[figure.Page] = append(pages[figure.Page], index)
+	}
+	for page, indexes := range pages {
+		drawn, err := f.drawPage(ctx, path, dir, page)
+		if err != nil {
+			return nil, err
+		}
+		for _, index := range indexes {
+			crop, err := cropFigure(drawn, figures[index].box)
+			if err != nil {
+				log.Printf("bulk upload: cropping figure %d on page %d: %v", figures[index].Number, page, err)
+				continue
+			}
+			figures[index].PNG = crop
+		}
+	}
+
+	found := figures[:0]
+	for _, figure := range figures {
+		if len(figure.PNG) > 0 {
+			found = append(found, figure)
+		}
+	}
+	return found, nil
+}
+
+// layout runs OpenDataLoader over the PDF.
+func (f *ODLFigureFinder) layout(ctx context.Context, path string) ([]layoutElement, error) {
+	var stdout, stderr bytes.Buffer
+	command := exec.CommandContext(ctx, f.python, f.script, path)
+	command.Stdout, command.Stderr = &stdout, &stderr
+	command.Env = append(os.Environ(), "PYTHONIOENCODING=utf-8", "PYTHONUTF8=1")
+	if err := command.Run(); err != nil {
+		if message := scriptError(stdout.Bytes()); message != "" {
+			return nil, fmt.Errorf("finding the layout: %s", message)
+		}
+		return nil, fmt.Errorf("finding the layout: %v: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	elements, err := parseLayout(stdout.Bytes())
+	if err != nil {
+		return nil, fmt.Errorf("reading the layout: %w", err)
+	}
+	return elements, nil
+}
+
+func scriptError(output []byte) string {
+	var failure struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal(bytes.TrimSpace(output), &failure) == nil {
+		return failure.Error
+	}
+	return ""
+}
+
+// drawPage draws one page of the PDF as a PNG.
+func (f *ODLFigureFinder) drawPage(ctx context.Context, pdfPath, dir string, page int) (image.Image, error) {
+	prefix := filepath.Join(dir, fmt.Sprintf("page-%d", page))
+	var stderr bytes.Buffer
+	command := exec.CommandContext(ctx, f.ppm, "-r", strconv.Itoa(figureDPI), "-png", "-singlefile",
+		"-f", strconv.Itoa(page), "-l", strconv.Itoa(page), pdfPath, prefix)
+	command.Stderr = &stderr
+	if err := command.Run(); err != nil {
+		return nil, fmt.Errorf("drawing page %d: %v: %s", page, err, strings.TrimSpace(stderr.String()))
+	}
+	file, err := os.Open(prefix + ".png")
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	drawn, err := png.Decode(file)
+	if err != nil {
+		return nil, fmt.Errorf("reading page %d: %w", page, err)
+	}
+	return drawn, nil
+}
+
+// parseLayout reads OpenDataLoader's JSON, which nests its elements under "kids" and "list items".
+func parseLayout(output []byte) ([]layoutElement, error) {
+	output = bytes.TrimSpace(output)
+	// logs of the Java side can come before the JSON
+	if start := bytes.IndexAny(output, "{["); start > 0 {
+		output = output[start:]
+	}
+	var root any
+	if err := json.NewDecoder(bytes.NewReader(output)).Decode(&root); err != nil {
+		return nil, err
+	}
+	var elements []layoutElement
+	flattenLayout(root, &elements)
+	if len(elements) == 0 {
+		return nil, fmt.Errorf("it holds no elements")
+	}
+	return elements, nil
+}
+
+func flattenLayout(node any, out *[]layoutElement) {
+	switch value := node.(type) {
+	case []any:
+		for _, child := range value {
+			flattenLayout(child, out)
+		}
+	case map[string]any:
+		if element, ok := layoutElementOf(value); ok {
+			*out = append(*out, element)
+		}
+		for _, child := range value {
+			switch child.(type) {
+			case []any, map[string]any:
+				flattenLayout(child, out)
+			}
+		}
+	}
+}
+
+func layoutElementOf(fields map[string]any) (layoutElement, bool) {
+	kind, _ := fields["type"].(string)
+	box, _ := fields["bounding box"].([]any)
+	if kind == "" || len(box) != 4 {
+		return layoutElement{}, false
+	}
+	element := layoutElement{Kind: strings.ToLower(kind)}
+	if page, ok := fields["page number"].(float64); ok {
+		element.Page = int(page)
+	}
+	if element.Page < 1 {
+		return layoutElement{}, false
+	}
+	for i, value := range box {
+		number, ok := value.(float64)
+		if !ok {
+			return layoutElement{}, false
+		}
+		element.Box[i] = number
+	}
+	element.Content, _ = fields["content"].(string)
+	return element, true
+}
+
+// figuresOf turns the layout into figures. The pieces of a picture that touch each other are one figure, which is
+// how a diagram drawn as many shapes becomes a single picture, and pieces too small to be a figure are left out.
+func figuresOf(elements []layoutElement) []Figure {
+	byPage := map[int][]layoutElement{}
+	var pages []int
+	for _, element := range elements {
+		if _, seen := byPage[element.Page]; !seen {
+			pages = append(pages, element.Page)
+		}
+		byPage[element.Page] = append(byPage[element.Page], element)
+	}
+	sort.Ints(pages)
+
+	// a picture that sits at the same place on several pages is a watermark, a logo or a banner, not a figure
+	seenOn := map[[4]int]map[int]bool{}
+	mergedOn := map[int][][4]float64{}
+	for _, page := range pages {
+		var pieces [][4]float64
+		for _, element := range byPage[page] {
+			if isPicture(element.Kind) && element.Box[2]-element.Box[0] >= smallestFigure && element.Box[3]-element.Box[1] >= smallestFigure {
+				pieces = append(pieces, element.Box)
+			}
+		}
+		mergedOn[page] = mergeTouching(withoutTiling(pieces))
+		for _, box := range mergedOn[page] {
+			key := placeKey(box)
+			if seenOn[key] == nil {
+				seenOn[key] = map[int]bool{}
+			}
+			seenOn[key][page] = true
+		}
+	}
+
+	var figures []Figure
+	for _, page := range pages {
+		ordered := readingOrder(byPage[page])
+		left, right, bottom, top := extent(ordered)
+		for _, box := range mergedOn[page] {
+			if len(seenOn[placeKey(box)]) >= repeatedOnPages {
+				continue
+			}
+			before, after := textAround(ordered, box)
+			figures = append(figures, Figure{
+				Number: len(figures) + 1, Page: page, box: box, Before: before, After: after,
+				Where: describePlace(box, left, right, bottom, top),
+			})
+		}
+	}
+	return figures
+}
+
+// withoutTiling leaves out the pieces of a watermark that is tiled over the page: many pictures of the same height that
+// make a grid of several rows and columns. They would otherwise join the real figures that lie under them, and be
+// cropped together with the text printed there. A few pictures of one height, such as four pictures as options, are
+// not a tiling.
+func withoutTiling(boxes [][4]float64) [][4]float64 {
+	// the tiles of the last column are cut narrower, so only their height is the same
+	type size int
+	sizeOf := func(box [4]float64) size { return size(math.Round((box[3] - box[1]) / 2)) }
+	same := map[size][][4]float64{}
+	for _, box := range boxes {
+		same[sizeOf(box)] = append(same[sizeOf(box)], box)
+	}
+	var kept [][4]float64
+	for _, box := range boxes {
+		group := same[sizeOf(box)]
+		if len(group) >= tilingPieces && distinctRows(group) >= 3 && distinctColumns(group) >= 3 {
+			continue
+		}
+		kept = append(kept, box)
+	}
+	return kept
+}
+
+func distinctRows(boxes [][4]float64) int {
+	rows := map[int]bool{}
+	for _, box := range boxes {
+		rows[int(math.Round(box[1]/figureGap))] = true
+	}
+	return len(rows)
+}
+
+func distinctColumns(boxes [][4]float64) int {
+	columns := map[int]bool{}
+	for _, box := range boxes {
+		columns[int(math.Round(box[0]/figureGap))] = true
+	}
+	return len(columns)
+}
+
+// placeKey is where a box is, to the nearest point, so that the same picture on two pages gives the same key.
+func placeKey(box [4]float64) [4]int {
+	return [4]int{int(math.Round(box[0])), int(math.Round(box[1])), int(math.Round(box[2])), int(math.Round(box[3]))}
+}
+
+func isPicture(kind string) bool { return kind == "picture" || kind == "image" || kind == "figure" }
+
+// mergeTouching joins the boxes that overlap or are within figureGap of each other, until none are left to join.
+func mergeTouching(boxes [][4]float64) [][4]float64 {
+	merged := append([][4]float64(nil), boxes...)
+	for joined := true; joined; {
+		joined = false
+		for i := 0; i < len(merged) && !joined; i++ {
+			for j := i + 1; j < len(merged) && !joined; j++ {
+				if near(merged[i], merged[j]) {
+					merged[i] = union(merged[i], merged[j])
+					merged = append(merged[:j], merged[j+1:]...)
+					joined = true
+				}
+			}
+		}
+	}
+	// top to bottom, then left to right
+	sort.SliceStable(merged, func(a, b int) bool {
+		if math.Abs(merged[a][3]-merged[b][3]) > 2 {
+			return merged[a][3] > merged[b][3]
+		}
+		return merged[a][0] < merged[b][0]
+	})
+	return merged
+}
+
+func near(a, b [4]float64) bool {
+	return a[0] <= b[2]+figureGap && b[0] <= a[2]+figureGap && a[1] <= b[3]+figureGap && b[1] <= a[3]+figureGap
+}
+
+func union(a, b [4]float64) [4]float64 {
+	return [4]float64{math.Min(a[0], b[0]), math.Min(a[1], b[1]), math.Max(a[2], b[2]), math.Max(a[3], b[3])}
+}
+
+// extent is the area of the page that the elements cover.
+func extent(elements []layoutElement) (left, right, bottom, top float64) {
+	left, bottom = math.MaxFloat64, math.MaxFloat64
+	for _, element := range elements {
+		left, bottom = math.Min(left, element.Box[0]), math.Min(bottom, element.Box[1])
+		right, top = math.Max(right, element.Box[2]), math.Max(top, element.Box[3])
+	}
+	return left, right, bottom, top
+}
+
+// readingOrder puts the elements of a page in the order they are read: the left column from top to bottom, then
+// the right one.
+func readingOrder(elements []layoutElement) []layoutElement {
+	left, right, _, _ := extent(elements)
+	middle := (left + right) / 2
+	var first, second []layoutElement
+	for _, element := range elements {
+		if (element.Box[0]+element.Box[2])/2 <= middle {
+			first = append(first, element)
+		} else {
+			second = append(second, element)
+		}
+	}
+	// a wide element, such as a heading or a figure across the page, belongs to neither column: read it first
+	// when it is above the columns' text and last otherwise, which a plain sort by top edge does as well
+	sorter := func(column []layoutElement) {
+		sort.SliceStable(column, func(a, b int) bool {
+			if math.Abs(column[a].Box[3]-column[b].Box[3]) > 2 {
+				return column[a].Box[3] > column[b].Box[3]
+			}
+			return column[a].Box[0] < column[b].Box[0]
+		})
+	}
+	sorter(first)
+	sorter(second)
+	return append(first, second...)
+}
+
+// textAround finds the text that comes just before and just after a figure in reading order.
+func textAround(ordered []layoutElement, box [4]float64) (before, after string) {
+	inside := func(element layoutElement) bool {
+		return element.Box[0] >= box[0]-1 && element.Box[2] <= box[2]+1 && element.Box[1] >= box[1]-1 && element.Box[3] <= box[3]+1
+	}
+	position := -1
+	for index, element := range ordered {
+		if isPicture(element.Kind) && element.Box == box {
+			position = index
+			break
+		}
+	}
+	if position < 0 {
+		// a merged figure: the first element that lies inside it
+		for index, element := range ordered {
+			if inside(element) {
+				position = index
+				break
+			}
+		}
+	}
+	if position < 0 {
+		return "", ""
+	}
+	for i := position - 1; i >= 0; i-- {
+		if text := proseOf(ordered[i]); text != "" && !inside(ordered[i]) {
+			before = lastRunes(text, hintTextRunes)
+			break
+		}
+	}
+	for i := position + 1; i < len(ordered); i++ {
+		if text := proseOf(ordered[i]); text != "" && !inside(ordered[i]) {
+			after = firstRunes(text, hintTextRunes)
+			break
+		}
+	}
+	return before, after
+}
+
+// proseOf is the text of an element that is a line or a paragraph of text.
+func proseOf(element layoutElement) string {
+	switch element.Kind {
+	case "paragraph", "heading", "caption", "list item", "formula":
+		return strings.Join(strings.Fields(element.Content), " ")
+	}
+	return ""
+}
+
+func firstRunes(text string, count int) string {
+	runes := []rune(text)
+	if len(runes) <= count {
+		return text
+	}
+	return string(runes[:count]) + "…"
+}
+
+func lastRunes(text string, count int) string {
+	runes := []rune(text)
+	if len(runes) <= count {
+		return text
+	}
+	return "…" + string(runes[len(runes)-count:])
+}
+
+// describePlace says where a box is on the page, such as "upper left" or "across the middle".
+func describePlace(box [4]float64, left, right, bottom, top float64) string {
+	width, height := right-left, top-bottom
+	if width <= 0 || height <= 0 {
+		return ""
+	}
+	centreX := ((box[0]+box[2])/2 - left) / width
+	centreY := (top - (box[1]+box[3])/2) / height // 0 at the top
+	across := box[2]-box[0] > 0.6*width
+
+	vertical := "in the middle"
+	switch {
+	case centreY < 0.33:
+		vertical = "at the top"
+	case centreY > 0.66:
+		vertical = "at the bottom"
+	}
+	switch {
+	case across:
+		return vertical + ", across the page"
+	case centreX < 0.4:
+		return vertical + ", on the left"
+	case centreX > 0.6:
+		return vertical + ", on the right"
+	}
+	return vertical + ", in the centre"
+}
+
+// cropFigure cuts a figure out of its page, with a little room around it.
+func cropFigure(page image.Image, box [4]float64) ([]byte, error) {
+	scale := figureDPI / 72.0
+	bounds := page.Bounds()
+	pageHeight := float64(bounds.Dy()) / scale
+
+	left, right := box[0]*scale, box[2]*scale
+	top, bottom := (pageHeight-box[3])*scale, (pageHeight-box[1])*scale
+	padX, padY := (right-left)*cropPadding, (bottom-top)*cropPadding
+
+	area := image.Rect(
+		bounds.Min.X+int(math.Max(0, left-padX)), bounds.Min.Y+int(math.Max(0, top-padY)),
+		bounds.Min.X+int(math.Min(float64(bounds.Dx()), right+padX)), bounds.Min.Y+int(math.Min(float64(bounds.Dy()), bottom+padY)),
+	)
+	if area.Dx() < 4 || area.Dy() < 4 {
+		return nil, fmt.Errorf("the figure lies outside the page")
+	}
+	sub, ok := page.(interface {
+		SubImage(image.Rectangle) image.Image
+	})
+	if !ok {
+		return nil, fmt.Errorf("a page of type %T cannot be cropped", page)
+	}
+	var encoded bytes.Buffer
+	if err := png.Encode(&encoded, sub.SubImage(area)); err != nil {
+		return nil, err
+	}
+	return encoded.Bytes(), nil
+}
+
+// figureNumbers lists the figures that texts refer to, once each, in the order they are first mentioned.
+func figureNumbers(first string, more ...string) []int {
+	var numbers []int
+	for _, text := range append([]string{first}, more...) {
+		for _, match := range figureMarker.FindAllStringSubmatch(text, -1) {
+			number, err := strconv.Atoi(match[1])
+			if err != nil {
+				continue
+			}
+			seen := false
+			for _, known := range numbers {
+				seen = seen || known == number
+			}
+			if !seen {
+				numbers = append(numbers, number)
+			}
+		}
+	}
+	return numbers
+}
+
+// figuresOnPages are the figures that lie on pages first to last.
+func figuresOnPages(figures []Figure, first, last int) []Figure {
+	var found []Figure
+	for _, figure := range figures {
+		if figure.Page >= first && figure.Page <= last {
+			found = append(found, figure)
+		}
+	}
+	return found
+}
+
+// imageTag is the picture as the editor keeps it: an image with its data in the page, as the editor does for a
+// picture that a person adds. Its width is the figure's width in the PDF, so a figure keeps the size it has there.
+func (f Figure) imageTag() string {
+	return fmt.Sprintf(`<img src="data:image/png;base64,%s" alt="Figure" style="width:%.0fpt;max-width:100%%;height:auto">`,
+		base64.StdEncoding.EncodeToString(f.PNG), f.widthPoints())
+}
+
+func (f Figure) widthPoints() float64 { return (f.box[2] - f.box[0]) * (1 + 2*cropPadding) }
+
+// attachFigures turns the markers in the problems into pictures. A marker for a figure that was not found, and
+// that the model made up, is dropped, so only pictures cut from the PDF itself ever reach a problem. A problem
+// that now shows its figure no longer carries the "figure missing" flag.
+func attachFigures(problems []Extracted, figures map[int]Figure) {
+	for index := range problems {
+		problem := &problems[index]
+		shown := 0
+		replace := func(html string) string {
+			return figureMarker.ReplaceAllStringFunc(html, func(found string) string {
+				number, _ := strconv.Atoi(figureMarker.FindStringSubmatch(found)[1])
+				figure, ok := figures[number]
+				if !ok {
+					return ""
+				}
+				shown++
+				return figure.imageTag()
+			})
+		}
+
+		content := &problem.Problem.LangVersions[0].MetaData
+		content.Question = template.HTML(replace(string(content.Question)))
+		options := make([]template.HTML, len(content.Options))
+		for i, option := range content.Options {
+			options[i] = template.HTML(replace(string(option)))
+		}
+		content.Options = options
+		solutions := make([]models.Solution, len(content.Solutions))
+		for i, solution := range content.Solutions {
+			solution.Value = template.HTML(replace(string(solution.Value)))
+			solutions[i] = solution
+		}
+		content.Solutions = solutions
+		if shown > 0 {
+			problem.HasFigure = false
+		}
+	}
+}

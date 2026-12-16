@@ -52,8 +52,9 @@ func rejectedProblem(problem Extracted, reason string) Rejected {
 }
 
 // solve asks the model for the answers of the problems that no answer was found for, and marks them as solved by
-// the model. A problem that depends on a figure is not solved, since the model would only see its description and
-// guess; it is listed as rejected instead.
+// the model. A problem that depends on a figure is solved with the figure in front of the model, when the figure
+// was found; when it was not, the model would only see its description and guess, so the problem is listed as
+// rejected instead.
 func (j *Jobs) solve(running *job, problems []Extracted, rejected []Rejected) ([]Extracted, []Rejected) {
 	var pending []int // indexes into problems
 	dropped := map[int]bool{}
@@ -61,7 +62,7 @@ func (j *Jobs) solve(running *job, problems []Extracted, rejected []Rejected) ([
 		if !problem.Pending {
 			continue
 		}
-		if problem.HasFigure {
+		if problem.HasFigure && len(problem.question(running.figures).Figures) == 0 {
 			rejected = append(rejected, rejectedProblem(problem, "The PDF gives no answer, and the problem depends on a figure, so it cannot be worked out from its text."))
 			dropped[index] = true
 			continue
@@ -96,7 +97,7 @@ func (j *Jobs) solve(running *job, problems []Extracted, rejected []Rejected) ([
 
 			questions := make([]Question, len(indexes))
 			for i, index := range indexes {
-				questions[i] = problems[index].question()
+				questions[i] = problems[index].question(running.figures)
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), j.chunkTimeout)
 			defer cancel()

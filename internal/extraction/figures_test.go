@@ -1,0 +1,372 @@
+package extraction
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/png"
+	"strings"
+	"testing"
+
+	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime/types"
+)
+
+func picture(page int, box [4]float64) layoutElement {
+	return layoutElement{Kind: "picture", Page: page, Box: box}
+}
+
+func prose(page int, top float64, text string) layoutElement {
+	return layoutElement{Kind: "paragraph", Page: page, Box: [4]float64{50, top - 10, 300, top}, Content: text}
+}
+
+func TestFiguresJoinTouchingPiecesAndDropSmallOnes(t *testing.T) {
+	elements := []layoutElement{
+		prose(1, 700, "Q1. Find the circuit below."),
+		// a diagram drawn as three pieces that touch, and one that is far away
+		picture(1, [4]float64{100, 500, 200, 600}),
+		picture(1, [4]float64{195, 500, 300, 600}),
+		picture(1, [4]float64{150, 595, 250, 650}),
+		picture(1, [4]float64{100, 300, 300, 400}),
+		// a bullet
+		picture(1, [4]float64{60, 450, 66, 456}),
+		prose(1, 250, "Q2. Next question."),
+	}
+
+	figures := figuresOf(elements)
+
+	if len(figures) != 2 {
+		t.Fatalf("found %d figures, want 2: %+v", len(figures), figures)
+	}
+	if figures[0].Number != 1 || figures[0].box != [4]float64{100, 500, 300, 650} {
+		t.Errorf("the pieces should be one figure, the first from the top: %+v", figures[0])
+	}
+	if figures[1].Number != 2 || figures[1].box != [4]float64{100, 300, 300, 400} {
+		t.Errorf("figure 2 = %+v", figures[1])
+	}
+	if !strings.Contains(figures[0].Before, "Q1. Find the circuit") || !strings.Contains(figures[0].After, "Q2") {
+		t.Errorf("the text around figure 1 = %q and %q", figures[0].Before, figures[0].After)
+	}
+}
+
+func TestFiguresNumberRunsOverPages(t *testing.T) {
+	figures := figuresOf([]layoutElement{
+		picture(2, [4]float64{100, 100, 200, 200}),
+		picture(1, [4]float64{100, 100, 200, 200}),
+		picture(2, [4]float64{100, 400, 200, 500}),
+	})
+	got := []int{}
+	for _, figure := range figures {
+		got = append(got, figure.Page*10+figure.Number)
+	}
+	if len(figures) != 3 || got[0] != 11 || got[1] != 22 || got[2] != 23 {
+		t.Errorf("page*10+number = %v, want [11 22 23]", got)
+	}
+}
+
+// A watermark or a banner is the same picture at the same place on page after page, and is not a figure.
+func TestFiguresDropWhatRepeatsAtTheSamePlaceOnPages(t *testing.T) {
+	var elements []layoutElement
+	for page := 1; page <= 3; page++ {
+		elements = append(elements, picture(page, [4]float64{30, 700, 560, 720}))
+	}
+	elements = append(elements, picture(2, [4]float64{100, 300, 300, 400}))
+
+	figures := figuresOf(elements)
+
+	if len(figures) != 1 || figures[0].Page != 2 {
+		t.Errorf("only the figure on page 2 should be left: %+v", figures)
+	}
+
+	two := []layoutElement{picture(1, [4]float64{30, 700, 560, 720}), picture(2, [4]float64{30, 700, 560, 720})}
+	if got := figuresOf(two); len(got) != 2 {
+		t.Errorf("the same picture on only two pages is kept: %+v", got)
+	}
+}
+
+func TestDescribePlace(t *testing.T) {
+	for name, test := range map[string]struct {
+		box  [4]float64
+		want string
+	}{
+		"top left":      {[4]float64{0, 800, 200, 950}, "at the top, on the left"},
+		"bottom right":  {[4]float64{400, 0, 600, 100}, "at the bottom, on the right"},
+		"middle centre": {[4]float64{250, 450, 350, 550}, "in the middle, in the centre"},
+		"across":        {[4]float64{0, 450, 600, 550}, "in the middle, across the page"},
+	} {
+		if got := describePlace(test.box, 0, 600, 0, 1000); got != test.want {
+			t.Errorf("%s: %q, want %q", name, got, test.want)
+		}
+	}
+}
+
+func TestParseLayoutFindsNestedElementsAndIgnoresLogs(t *testing.T) {
+	output := `INFO starting
+{"kids":[
+  {"type":"paragraph","page number":1,"bounding box":[1,2,3,4],"content":"Hello"},
+  {"type":"list","page number":2,"bounding box":[1,2,3,4],"list items":[
+     {"type":"list item","page number":2,"bounding box":[1,2,3,4],"content":"One"}]},
+  {"type":"picture","page number":2,"bounding box":[10,20,30,40]},
+  {"type":"header","bounding box":[1,2,3,4]}
+]}`
+
+	elements, err := parseLayout([]byte(output))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	kinds := []string{}
+	for _, element := range elements {
+		kinds = append(kinds, element.Kind)
+	}
+	if strings.Join(kinds, ",") != "paragraph,list,list item,picture" {
+		t.Errorf("elements = %v (one without a page is left out)", kinds)
+	}
+	if _, err := parseLayout([]byte(`{"nothing":1}`)); err == nil {
+		t.Errorf("a layout without elements is an error")
+	}
+	if scriptError([]byte(`{"error":"no java"}`)) != "no java" {
+		t.Errorf("the script's error is not read")
+	}
+}
+
+// the page is 200 x 100 points; a figure at 10..60 across and 70..90 up from the bottom
+func TestCropFigureCutsTheBoxOutOfThePage(t *testing.T) {
+	scale := figureDPI / 72.0
+	page := image.NewRGBA(image.Rect(0, 0, int(200*scale), int(100*scale)))
+	draw.Draw(page, page.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)
+	// paint the figure's area red: from the top of the image, the figure starts 10 points down
+	red := image.Rect(int(10*scale), int(10*scale), int(60*scale), int(30*scale))
+	draw.Draw(page, red, image.NewUniform(color.RGBA{R: 255, A: 255}), image.Point{}, draw.Src)
+
+	cropped, err := cropFigure(page, [4]float64{10, 70, 60, 90})
+	if err != nil {
+		t.Fatalf("crop: %v", err)
+	}
+	decoded, err := png.Decode(bytes.NewReader(cropped))
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	wantWidth := int(50 * scale * 1.04)
+	if width := decoded.Bounds().Dx(); width < wantWidth-3 || width > wantWidth+3 {
+		t.Errorf("width = %d, want about %d", width, wantWidth)
+	}
+	centre := decoded.At(decoded.Bounds().Min.X+decoded.Bounds().Dx()/2, decoded.Bounds().Min.Y+decoded.Bounds().Dy()/2)
+	if r, g, _, _ := centre.RGBA(); r>>8 != 255 || g>>8 != 0 {
+		t.Errorf("the centre of the crop should be red, got %v", centre)
+	}
+
+	if _, err := cropFigure(page, [4]float64{500, 500, 600, 600}); err == nil {
+		t.Errorf("a box outside the page cannot be cropped")
+	}
+}
+
+func TestAttachFiguresReplacesKnownMarkersOnly(t *testing.T) {
+	figure := Figure{Number: 3, Page: 1, PNG: []byte("png"), box: [4]float64{0, 0, 100, 50}}
+	built, reason := buildProblem(problemOutput{
+		Number: "1", Question: "See [[figure 3]] and [[figure 9]] and <script>x</script>", Subtype: SubtypeMCQSingleAnswer,
+		Options: []string{"[[figure 3]]", "plain"}, Answers: []string{"A"}, Solution: "Because [[figure 3]].",
+		Difficulty: "easy", HasFigure: true, AnswerSource: "pdf",
+	}, idSet(testTaxonomy.Topics), idSet(testTaxonomy.Skills))
+	if reason != "" {
+		t.Fatalf("build: %s", reason)
+	}
+	problems := []Extracted{*built}
+
+	attachFigures(problems, map[int]Figure{3: figure})
+
+	got := problems[0]
+	question := string(meta(got).Question)
+	if strings.Contains(question, "[[") || strings.Contains(question, "<script>") {
+		t.Errorf("markers or markup left in the question: %s", question)
+	}
+	if strings.Count(question, "<img src=\"data:image/png;base64,cG5n\"") != 1 || !strings.Contains(question, "width:104pt") {
+		t.Errorf("the question should hold figure 3 once, at its width in the PDF: %s", question)
+	}
+	if options := optionsOf(got); !strings.HasPrefix(options[0], "<img ") || options[1] != "plain" {
+		t.Errorf("options = %v", options)
+	}
+	if !strings.Contains(solutionOf(got), "<img ") {
+		t.Errorf("solution = %s", solutionOf(got))
+	}
+	if got.HasFigure {
+		t.Errorf("a problem that shows its figure is no longer missing one")
+	}
+
+	// with nothing found, the flag stays
+	again := []Extracted{*built}
+	attachFigures(again, nil)
+	if !again[0].HasFigure || strings.Contains(string(meta(again[0]).Question), "[[") {
+		t.Errorf("markers of unknown figures should be dropped and the flag kept: %s", meta(again[0]).Question)
+	}
+}
+
+func TestPromptListsTheFiguresOfTheChunk(t *testing.T) {
+	prompt := userPrompt(testTaxonomy, Scope{FirstPage: 3, OwnPages: 2, Figures: []Figure{
+		{Number: 7, Page: 3, Where: "at the top, on the left", Before: "Q4. A block", After: "(1) 2 N"},
+	}})
+	for _, want := range []string{"[[figure 7]]: page 3, at the top, on the left", `ends with "Q4. A block"`, `begins with "(1) 2 N"`} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("the prompt lacks %q:\n%s", want, prompt)
+		}
+	}
+	if strings.Contains(userPrompt(testTaxonomy, Scope{}), "figures were found") {
+		t.Errorf("no figures, nothing about them")
+	}
+}
+
+func TestPreviewDoesNotShowMarkers(t *testing.T) {
+	if got := preview("Look at [[figure 12]] now"); got != "Look at [figure] now" {
+		t.Errorf("preview = %q", got)
+	}
+}
+
+func TestSolveContentAttachesTheFiguresOfAQuestion(t *testing.T) {
+	questions := []Question{
+		{Subtype: SubtypeIntegerType, Text: "no figure"},
+		{Subtype: SubtypeIntegerType, Text: "Find x in [[figure 5]].", Figures: []Figure{{Number: 5, PNG: []byte("img")}}},
+	}
+
+	content := solveContent(questions)
+
+	if len(content) != 3 {
+		t.Fatalf("blocks = %d, want the text, a label and the picture", len(content))
+	}
+	text := content[0].(*types.ContentBlockMemberText).Value
+	if !strings.Contains(text, "Find x in [figure 5].") || !strings.Contains(text, "attached as pictures") {
+		t.Errorf("text = %s", text)
+	}
+	if label := content[1].(*types.ContentBlockMemberText).Value; label != "Question 2, figure 5:" {
+		t.Errorf("label = %q", label)
+	}
+	imageBlock := content[2].(*types.ContentBlockMemberImage).Value
+	if imageBlock.Format != types.ImageFormatPng || string(imageBlock.Source.(*types.ImageSourceMemberBytes).Value) != "img" {
+		t.Errorf("image = %+v", imageBlock)
+	}
+}
+
+type fakeFinder struct {
+	figures []Figure
+	err     error
+}
+
+func (f fakeFinder) Find(context.Context, []byte) ([]Figure, error) { return f.figures, f.err }
+
+// figureProblem is a problem read from the pages that writes figure 2 into its question and asks for no answer.
+func figureProblem(t *testing.T) Extracted {
+	t.Helper()
+	built, reason := buildProblem(problemOutput{
+		Number: "1", Question: "Find x in [[figure 2]].", Subtype: SubtypeIntegerType,
+		Difficulty: "easy", HasFigure: true, AnswerSource: "none",
+	}, idSet(testTaxonomy.Topics), idSet(testTaxonomy.Skills))
+	if reason != "" {
+		t.Fatalf("build: %s", reason)
+	}
+	return *built
+}
+
+func TestJobGivesEachChunkItsFiguresAndSolvesWithThem(t *testing.T) {
+	extractor := &scriptedExtractor{answer: func(scope Scope) (*Result, error) {
+		if scope.FirstPage == 1 {
+			return &Result{Problems: []Extracted{figureProblem(t)}}, nil
+		}
+		return &Result{}, nil
+	}}
+	extractor.solve = func(questions []Question) ([]Worked, error) {
+		return []Worked{{Answers: []string{"7"}, Solution: "See [[figure 2]]."}}, nil
+	}
+	finder := fakeFinder{figures: []Figure{
+		{Number: 1, Page: 1, PNG: []byte("one"), box: [4]float64{0, 0, 10, 10}},
+		{Number: 2, Page: 2, PNG: []byte("two"), box: [4]float64{0, 0, 100, 50}},
+		{Number: 3, Page: 3, PNG: []byte("three"), box: [4]float64{0, 0, 10, 10}}, // the lookahead page of the first chunk
+		{Number: 4, Page: 5, PNG: []byte("four"), box: [4]float64{0, 0, 10, 10}},
+	}}
+	jobs := NewJobs(extractor).WithFigureFinder(finder)
+	id, err := jobs.Start("a@x.org", JobInfo{FileName: "p.pdf"}, makePDF(5), testTaxonomy)
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	snapshot := waitUntilFinished(t, jobs, id, "a@x.org")
+
+	byFirst := map[int][]int{}
+	for _, scope := range extractor.scopes {
+		for _, figure := range scope.Figures {
+			byFirst[scope.FirstPage] = append(byFirst[scope.FirstPage], figure.Number)
+		}
+	}
+	if len(byFirst[1]) != 3 || byFirst[1][2] != 3 || len(byFirst[3]) != 2 || byFirst[3][1] != 4 || len(byFirst[5]) != 1 {
+		t.Errorf("figures of each chunk = %v (own pages and the page after them)", byFirst)
+	}
+	if len(snapshot.Problems) != 1 || len(snapshot.Rejected) != 0 {
+		t.Fatalf("problems %d, rejected %+v", len(snapshot.Problems), snapshot.Rejected)
+	}
+	problem := snapshot.Problems[0]
+	if !strings.Contains(string(meta(problem).Question), "<img src=\"data:image/png;base64,") || !strings.Contains(solutionOf(problem), "<img ") {
+		t.Errorf("the problem should show its figure: %s / %s", meta(problem).Question, solutionOf(problem))
+	}
+	if problem.HasFigure || !problem.AnswerSolved {
+		t.Errorf("figure shown and answer solved: %+v", problem)
+	}
+
+	// the model solving it was shown the figure
+	if len(extractor.solved) != 1 || len(extractor.solved[0][0].Figures) != 1 || string(extractor.solved[0][0].Figures[0].PNG) != "two" {
+		t.Errorf("solve was asked %+v", extractor.solved)
+	}
+}
+
+// When the figures cannot be cropped, the PDF is read as it was before and a figure problem without an answer is
+// reported, not guessed.
+func TestJobWithoutFiguresStillReads(t *testing.T) {
+	extractor := &scriptedExtractor{answer: func(Scope) (*Result, error) {
+		return &Result{Problems: []Extracted{figureProblem(t)}}, nil
+	}}
+	jobs := NewJobs(extractor).WithFigureFinder(fakeFinder{err: errors.New("no java")})
+	id, err := jobs.Start("a@x.org", JobInfo{FileName: "p.pdf"}, makePDF(1), testTaxonomy)
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	snapshot := waitUntilFinished(t, jobs, id, "a@x.org")
+
+	if snapshot.Err != nil || len(snapshot.Problems) != 0 || len(snapshot.Rejected) != 1 ||
+		!strings.Contains(snapshot.Rejected[0].Reason, "depends on a figure") {
+		t.Errorf("snapshot = %+v", snapshot)
+	}
+	if len(extractor.scopes) != 1 || len(extractor.scopes[0].Figures) != 0 {
+		t.Errorf("scopes = %+v", extractor.scopes)
+	}
+}
+
+// A watermark tiled over a page is a grid of pictures of one height. It must not hide, or join, the real figure
+// under it, but four pictures of one height, as options can be, are figures.
+func TestFiguresDropATiledWatermarkButKeepSameSizedOptions(t *testing.T) {
+	elements := []layoutElement{picture(1, [4]float64{36, 600, 268, 680})} // the real figure, under the tiles
+	for row := 0; row < 4; row++ {
+		for column := 0; column < 4; column++ {
+			left := 27 + float64(column)*82
+			bottom := 580 + float64(row)*35
+			width := 76.0
+			if column == 3 {
+				width = 63 // the last column is cut narrower
+			}
+			elements = append(elements, picture(1, [4]float64{left, bottom, left + width, bottom + 19}))
+		}
+	}
+
+	figures := figuresOf(elements)
+
+	if len(figures) != 1 || figures[0].box != [4]float64{36, 600, 268, 680} {
+		t.Errorf("only the real figure should be left, as it was drawn: %+v", figures)
+	}
+
+	var options []layoutElement
+	for column := 0; column < 4; column++ {
+		left := 50 + float64(column)*120
+		options = append(options, picture(1, [4]float64{left, 300, left + 100, 380}))
+	}
+	if got := figuresOf(options); len(got) != 4 {
+		t.Errorf("four same-sized options are four figures: %+v", got)
+	}
+}

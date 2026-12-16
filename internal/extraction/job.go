@@ -99,6 +99,8 @@ func (s Snapshot) FailedChunks() []ChunkStatus {
 // the page can show progress. Jobs live in memory, so a restart of the server loses the ones in progress.
 type Jobs struct {
 	extractor Extractor
+	// figures crops the figures out of the PDF; without it the model only describes them in words
+	figures FigureFinder
 
 	pagesPerChunk int
 	maxPages      int
@@ -119,7 +121,17 @@ func NewJobs(extractor Extractor) *Jobs {
 	}
 }
 
+// WithFigureFinder makes the jobs crop the figures out of the PDFs they read, so that problems carry their
+// pictures. A nil finder leaves the figures to be described in words.
+func (j *Jobs) WithFigureFinder(finder FigureFinder) *Jobs {
+	if finder != nil {
+		j.figures = finder
+	}
+	return j
+}
+
 type job struct {
+	figures    map[int]Figure // by number
 	mu         sync.Mutex
 	id         string
 	owner      string
@@ -257,6 +269,7 @@ func (j *Jobs) run(running *job, pdf []byte) {
 		return
 	}
 	running.setChunks(chunks)
+	figures := j.findFigures(running, pdf)
 
 	var wait sync.WaitGroup
 	slots := make(chan struct{}, j.parallel)
@@ -266,7 +279,7 @@ func (j *Jobs) run(running *job, pdf []byte) {
 		go func() {
 			defer wait.Done()
 			defer func() { <-slots }()
-			j.readChunk(running, chunks[i])
+			j.readChunk(running, chunks[i], figures)
 		}()
 	}
 	wait.Wait()
@@ -276,10 +289,32 @@ func (j *Jobs) run(running *job, pdf []byte) {
 	problems, rejected, key := running.merge()
 	problems, rejected = applyKey(problems, rejected, key, running.taxonomy)
 	problems, rejected = j.solve(running, problems, rejected)
+	attachFigures(problems, running.figures)
+	running.figures = nil
 	running.complete(problems, rejected, nil, j.now())
 }
 
-func (j *Jobs) readChunk(running *job, chunk Chunk) {
+// findFigures crops the figures out of the PDF. When that fails the PDF is still read, with its figures described
+// in words, since a picture is worth less than the problems around it.
+func (j *Jobs) findFigures(running *job, pdf []byte) []Figure {
+	if j.figures == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), findTimeout)
+	defer cancel()
+	found, err := j.figures.Find(ctx, pdf)
+	if err != nil {
+		log.Printf("bulk upload: finding the figures of job %s: %v", running.id, err)
+		return nil
+	}
+	running.figures = make(map[int]Figure, len(found))
+	for _, figure := range found {
+		running.figures[figure.Number] = figure
+	}
+	return found
+}
+
+func (j *Jobs) readChunk(running *job, chunk Chunk, figures []Figure) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			log.Printf("bulk upload: reading pages %s panicked: %v", chunk.Pages(), recovered)
@@ -292,7 +327,13 @@ func (j *Jobs) readChunk(running *job, chunk Chunk) {
 	ctx, cancel := context.WithTimeout(context.Background(), j.chunkTimeout)
 	defer cancel()
 
-	result, err := j.extractor.Extract(ctx, chunk.PDF, running.taxonomy, chunk.Scope())
+	scope := chunk.Scope()
+	last := chunk.LastPage
+	if chunk.Lookahead {
+		last++
+	}
+	scope.Figures = figuresOnPages(figures, chunk.FirstPage, last)
+	result, err := j.extractor.Extract(ctx, chunk.PDF, running.taxonomy, scope)
 	if err != nil {
 		log.Printf("bulk upload: reading pages %s: %v", chunk.Pages(), err)
 	}

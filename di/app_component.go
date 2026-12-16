@@ -92,6 +92,9 @@ func NewAppComponent() (*AppComponent, error) {
 		curriculumsService, gradesService, examsService, pdfStore)
 	problemsHandler := handlers.NewProblemsHandler(problemsService, skillsService, subjectsService, topicsService,
 		chaptersService, tagsService, extraction.NewBedrockExtractor())
+	if finder := extraction.NewODLFigureFinder(); finder != nil {
+		problemsHandler.CropFigures(finder)
+	}
 	tagsHandler := handlers.NewTagsHandler(tagsService)
 	examsHandler := handlers.NewExamsHandler(examsService)
 

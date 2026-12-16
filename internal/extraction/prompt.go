@@ -84,7 +84,8 @@ How to write the text fields ("question", "options", "solution"):
 - Never use dollar signs ($ or $$) around formulas, even if the PDF text has them: use \( and \) only.
 - Write a table or list of matched items as lines of plain text, one row per line.
 - Options carry no label: write "Newton", not "(A) Newton".
-- If a problem depends on a diagram, graph or image that you cannot write out in text, describe it briefly in square brackets where it appears, for example [Figure: a block on a slope inclined at 30 degrees], and set "has_figure" to true.
+- If the user lists figures with numbers, a figure is written as its marker, for example [[figure 3]], exactly as listed, at the place in the text where the figure appears. Do not describe a figure that has a marker in words.
+- If a problem depends on a diagram, graph or image that is not listed, and that you cannot write out in text, describe it briefly in square brackets where it appears, for example [Figure: a block on a slope inclined at 30 degrees], and set "has_figure" to true.
 
 Problem types ("subtype"):
 - mcq_single_answer: one correct option among several.
@@ -112,10 +113,31 @@ func userPrompt(taxonomy Taxonomy, scope Scope) string {
 	var prompt strings.Builder
 	prompt.WriteString("Extract every problem from the attached PDF.\n")
 	writeScope(&prompt, scope)
+	writeFigures(&prompt, scope)
 	prompt.WriteString("\n")
 	writeOptions(&prompt, "Topics you may assign (id: name)", taxonomy.Topics)
 	writeOptions(&prompt, "Skills you may assign (id: name)", taxonomy.Skills)
 	return prompt.String()
+}
+
+// writeFigures lists the figures that were found on the pages, with where each is and the text around it, so that
+// the model can tell which is which and put each one's marker in the problem it belongs to.
+func writeFigures(prompt *strings.Builder, scope Scope) {
+	if len(scope.Figures) == 0 {
+		return
+	}
+	prompt.WriteString("\nThese figures were found on the pages. Page numbers are those of the whole document. A figure may belong to a question, to one of its options, or to a solution; some are only parts of a bigger picture, a header or a decoration and belong to nothing.\n")
+	for _, figure := range scope.Figures {
+		fmt.Fprintf(prompt, "- %s: page %d, %s", marker(figure.Number), figure.Page, figure.Where)
+		if figure.Before != "" {
+			fmt.Fprintf(prompt, "; the text before it ends with %q", figure.Before)
+		}
+		if figure.After != "" {
+			fmt.Fprintf(prompt, "; the text after it begins with %q", figure.After)
+		}
+		prompt.WriteString("\n")
+	}
+	prompt.WriteString("Where a figure belongs to a problem, write its marker, exactly as listed, in that problem's text where the figure appears. An option that is only a figure is just its marker. A picture that was found in several pieces is written as the markers of its pieces, one after the other. Write no marker that is not listed, and none for a figure that belongs to no problem.\n")
 }
 
 // writeScope tells the model which pages are its own when the PDF is only a part of a longer document, so that
@@ -284,12 +306,21 @@ func solvePrompt(questions []Question) string {
 	var prompt strings.Builder
 	prompt.WriteString("Answer these questions.\n")
 	for index, question := range questions {
-		fmt.Fprintf(&prompt, "\nQuestion %d (%s):\n%s\n", index+1, question.Subtype, strings.TrimSpace(question.Text))
+		fmt.Fprintf(&prompt, "\nQuestion %d (%s):\n%s\n", index+1, question.Subtype, solveText(question.Text))
 		for position, option := range question.Options {
-			fmt.Fprintf(&prompt, "%c. %s\n", 'A'+position, strings.TrimSpace(option))
+			fmt.Fprintf(&prompt, "%c. %s\n", 'A'+position, solveText(option))
+		}
+		if len(question.Figures) > 0 {
+			prompt.WriteString("The figures of this question, written [figure N] in it, are attached as pictures after the questions.\n")
 		}
 	}
 	return prompt.String()
+}
+
+// solveText is a question or option for the model, with its figure markers written the way the attached pictures are
+// named.
+func solveText(text string) string {
+	return strings.TrimSpace(figureMarker.ReplaceAllString(text, "[figure $1]"))
 }
 
 // parseSolved reads the model's answers to a batch and gives them back in the order the questions were asked. A

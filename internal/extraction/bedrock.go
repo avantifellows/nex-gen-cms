@@ -239,7 +239,7 @@ func (e *BedrockExtractor) solveBatch(ctx context.Context, questions []Question)
 		ModelId: aws.String(e.modelID),
 		Messages: []types.Message{{
 			Role:    types.ConversationRoleUser,
-			Content: []types.ContentBlock{&types.ContentBlockMemberText{Value: solvePrompt(questions)}},
+			Content: solveContent(questions),
 		}},
 		InferenceConfig: &types.InferenceConfiguration{MaxTokens: aws.Int32(e.maxTokens)},
 	}
@@ -254,4 +254,21 @@ func (e *BedrockExtractor) solveBatch(ctx context.Context, questions []Question)
 		return nil, err
 	}
 	return parseSolved(text, len(questions))
+}
+
+// solveContent is what the model is asked to answer: the questions as text, then the pictures of the questions
+// that have figures, each named by its number.
+func solveContent(questions []Question) []types.ContentBlock {
+	content := []types.ContentBlock{&types.ContentBlockMemberText{Value: solvePrompt(questions)}}
+	for index, question := range questions {
+		for _, figure := range question.Figures {
+			content = append(content,
+				&types.ContentBlockMemberText{Value: fmt.Sprintf("Question %d, figure %d:", index+1, figure.Number)},
+				&types.ContentBlockMemberImage{Value: types.ImageBlock{
+					Format: types.ImageFormatPng,
+					Source: &types.ImageSourceMemberBytes{Value: figure.PNG},
+				}})
+		}
+	}
+	return content
 }
