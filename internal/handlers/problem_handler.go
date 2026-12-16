@@ -62,7 +62,7 @@ type ProblemsHandler struct {
 	topicsService   *services.Service[models.Topic]
 	chaptersService *services.Service[models.Chapter]
 	tagsService     *services.Service[models.Tag]
-	// jobs read the PDFs of the bulk upload in the background; nil when no OPENROUTER_API_KEY is set
+	// jobs read the PDFs of the bulk upload in the background; nil when the server has no AWS credentials for Amazon Bedrock
 	jobs *extraction.Jobs
 }
 

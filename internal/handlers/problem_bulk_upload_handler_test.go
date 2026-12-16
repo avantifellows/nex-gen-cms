@@ -433,12 +433,12 @@ func TestBulkUploadOfAPDFWithNoProblems(t *testing.T) {
 	}
 }
 
-// A server with no OPENROUTER_API_KEY still runs, and tells the user why a PDF cannot be read.
+// A server with no AWS credentials still runs, and tells the user why a PDF cannot be read.
 func TestBulkUploadWithoutAnExtractorSaysItIsNotSetUp(t *testing.T) {
 	recorder := postBulkUploadTo(t, newBulkUploadTestHandler(t, nil, false), validBulkUploadFields(),
 		&bulkUploadFile{"a.pdf", pdfBytes(1024)})
 
-	if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), "OPENROUTER_API_KEY") {
+	if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), "Amazon Bedrock") {
 		t.Errorf("got status %d: %s", recorder.Code, recorder.Body.String())
 	}
 	if recorder.Header().Get(bulkUploadResultHeader) == "" {

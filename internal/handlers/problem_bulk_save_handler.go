@@ -64,7 +64,7 @@ func (h *ProblemsHandler) SaveBulkUploadProblems(responseWriter http.ResponseWri
 	}
 	if h.jobs == nil {
 		writeBulkUploadError(responseWriter, http.StatusServiceUnavailable,
-			"Reading PDFs is not set up on this server: OPENROUTER_API_KEY is missing.")
+			"Reading PDFs is not set up on this server: it has no AWS credentials for Amazon Bedrock.")
 		return
 	}
 	if err := request.ParseForm(); err != nil {

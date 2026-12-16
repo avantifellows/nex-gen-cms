@@ -2,15 +2,15 @@ package extraction
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
+	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime/types"
 
 	"github.com/avantifellows/nex-gen-cms/internal/models"
 )
@@ -20,27 +20,28 @@ var testTaxonomy = Taxonomy{
 	Skills: []Option{{ID: 3, Name: "Calculation"}, {ID: 4, Name: "Conceptual"}},
 }
 
-// reply is what the fake OpenRouter answers with.
+// reply is what the fake Bedrock answers with: the model's text and why it stopped, or an error.
 type reply struct {
-	status int
-	body   string
+	stop types.StopReason
+	text string
+	err  error
+	// noMessage answers with an output that holds no message
+	noMessage bool
+	// citedText answers with the text as a citations block, which is how a model answers when citations are on
+	citedText bool
 }
 
-// replyWith is OpenRouter's answer to a request that went well: one choice with the model's text.
+// replyWith is Bedrock's answer to a request that went well. finishReason is "stop", "length" or "content_filter".
 func replyWith(t *testing.T, finishReason, text string) reply {
 	t.Helper()
-	body, err := json.Marshal(map[string]any{
-		"model": "qwen/test-model",
-		"choices": []map[string]any{{
-			"finish_reason": finishReason,
-			"message":       map[string]any{"role": "assistant", "content": text},
-		}},
-		"usage": map[string]any{"prompt_tokens": 10, "completion_tokens": 20},
-	})
-	if err != nil {
-		t.Fatalf("encode reply: %v", err)
+	stops := map[string]types.StopReason{
+		"stop": types.StopReasonEndTurn, "length": types.StopReasonMaxTokens, "content_filter": types.StopReasonContentFiltered,
 	}
-	return reply{status: http.StatusOK, body: string(body)}
+	stop, ok := stops[finishReason]
+	if !ok {
+		t.Fatalf("unknown finish reason %q", finishReason)
+	}
+	return reply{stop: stop, text: text}
 }
 
 func answerWith(t *testing.T, problems ...problemOutput) reply {
@@ -52,26 +53,86 @@ func answerWith(t *testing.T, problems ...problemOutput) reply {
 	return replyWith(t, "stop", string(encoded))
 }
 
-// sentRequest is what the fake OpenRouter received.
+// sentRequest is the last call that the fake Bedrock received.
 type sentRequest struct {
-	authorization string
-	path          string
-	body          string
+	input *bedrockruntime.ConverseInput
+	// body is every piece of text in the call, the instructions first
+	body string
 }
 
-// extractorReturning is an extractor that talks to a fake OpenRouter, which answers with r and records the
-// request it was sent.
-func extractorReturning(t *testing.T, r reply) (*OpenRouterExtractor, *sentRequest) {
+// document is the PDF in the call, or nil when there is none.
+func (s *sentRequest) document() *types.DocumentBlock {
+	for _, message := range s.input.Messages {
+		for _, block := range message.Content {
+			if document, ok := block.(*types.ContentBlockMemberDocument); ok {
+				return &document.Value
+			}
+		}
+	}
+	return nil
+}
+
+// fakeBedrock stands in for Bedrock. It answers with what respond says, or with the same reply every time.
+type fakeBedrock struct {
+	mu      sync.Mutex
+	reply   reply
+	respond func(sent *sentRequest) reply
+	calls   int
+	sent    sentRequest
+}
+
+func (f *fakeBedrock) Converse(ctx context.Context, input *bedrockruntime.ConverseInput, _ ...func(*bedrockruntime.Options)) (*bedrockruntime.ConverseOutput, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var body []string
+	for _, block := range input.System {
+		if text, ok := block.(*types.SystemContentBlockMemberText); ok {
+			body = append(body, text.Value)
+		}
+	}
+	for _, message := range input.Messages {
+		for _, block := range message.Content {
+			if text, ok := block.(*types.ContentBlockMemberText); ok {
+				body = append(body, text.Value)
+			}
+		}
+	}
+
+	f.mu.Lock()
+	f.calls++
+	f.sent = sentRequest{input: input, body: strings.Join(body, "\n---\n")}
+	answer := f.reply
+	if f.respond != nil {
+		answer = f.respond(&f.sent)
+	}
+	f.mu.Unlock()
+
+	if answer.err != nil {
+		return nil, answer.err
+	}
+	output := &bedrockruntime.ConverseOutput{StopReason: answer.stop}
+	if !answer.noMessage {
+		var block types.ContentBlock = &types.ContentBlockMemberText{Value: answer.text}
+		if answer.citedText {
+			// the text in two pieces, the second with its own citation
+			half := len(answer.text) / 2
+			block = &types.ContentBlockMemberCitationsContent{Value: types.CitationsContentBlock{Content: []types.CitationGeneratedContent{
+				&types.CitationGeneratedContentMemberText{Value: answer.text[:half]},
+				&types.CitationGeneratedContentMemberText{Value: answer.text[half:]},
+			}}}
+		}
+		output.Output = &types.ConverseOutputMemberMessage{Value: types.Message{Role: types.ConversationRoleAssistant, Content: []types.ContentBlock{block}}}
+	}
+	return output, nil
+}
+
+// extractorReturning is an extractor that talks to a fake Bedrock, which answers with r and records the call.
+func extractorReturning(t *testing.T, r reply) (*BedrockExtractor, *sentRequest) {
 	t.Helper()
-	sent := &sentRequest{}
-	server := httptest.NewServer(http.HandlerFunc(func(responseWriter http.ResponseWriter, request *http.Request) {
-		body, _ := io.ReadAll(request.Body)
-		*sent = sentRequest{authorization: request.Header.Get("Authorization"), path: request.URL.Path, body: string(body)}
-		responseWriter.WriteHeader(r.status)
-		_, _ = responseWriter.Write([]byte(r.body))
-	}))
-	t.Cleanup(server.Close)
-	return &OpenRouterExtractor{apiKey: "test-key", model: DefaultModel, baseURL: server.URL, client: server.Client()}, sent
+	fake := &fakeBedrock{reply: r}
+	extractor := newBedrockExtractor(fake)
+	return extractor, &fake.sent
 }
 
 // meta is the English text of a problem, which is where the editor keeps the question, options and answers.
@@ -108,40 +169,93 @@ func TestRequestHoldsThePDFAndOnlyTheChapterChoices(t *testing.T) {
 		t.Fatalf("extract: %v", err)
 	}
 
-	if sent.path != "/chat/completions" || sent.authorization != "Bearer test-key" {
-		t.Errorf("sent to %q with authorization %q", sent.path, sent.authorization)
+	input := sent.input
+	if *input.ModelId != DefaultModel || *input.InferenceConfig.MaxTokens != defaultMaxOutputTokens {
+		t.Errorf("model %q, max tokens %d", *input.ModelId, *input.InferenceConfig.MaxTokens)
 	}
-	request := sent.body
+	// the PDF goes as a document, under a name of our own
+	document := sent.document()
+	source, _ := document.Source.(*types.DocumentSourceMemberBytes)
+	if document.Citations == nil || !*document.Citations.Enabled {
+		t.Errorf("citations are on by default, so that Claude reads the pages as images")
+	}
+	if input.OutputConfig != nil {
+		t.Errorf("the schema is in the instructions unless the model is asked to enforce it")
+	}
+	if document == nil || document.Format != types.DocumentFormatPdf || *document.Name != documentName || source == nil || string(source.Value) != string(pdf) {
+		t.Errorf("document = %+v", document)
+	}
 	for _, want := range []string{
-		`"model":"qwen/qwen3.7-plus"`,
-		`"max_tokens":32000`,
-		// the PDF goes as a base64 file part
-		`"type":"file"`,
-		`"file_data":"data:application/pdf;base64,` + base64.StdEncoding.EncodeToString(pdf) + `"`,
 		// the chapter's topics and the skills, by id and name
 		`- 12: KIN - Kinematics`,
 		`- 13: DYN - Dynamics`,
 		`- 3: Calculation`,
-		// the answer is held to a schema whose ids can only be these
-		`"type":"json_schema"`,
-		`"strict":true`,
+		// the answer is held to a schema, given in the instructions, whose ids can only be these
+		`Answer with one JSON object and nothing else`,
 		`"enum":[12,13]`,
 		`"enum":[3,4]`,
 		`"enum":["easy","medium","hard"]`,
-		// only providers that enforce the schema may serve the request
-		`"require_parameters":true`,
 	} {
-		if !strings.Contains(request, want) {
+		if !strings.Contains(sent.body, want) {
 			t.Errorf("the request is missing %q", want)
 		}
 	}
-	// reasoning is left to the model: switched off, it reasoned inside the question text instead
-	if strings.Contains(request, `"reasoning"`) {
-		t.Errorf("the request should not set reasoning")
+	// the instructions come first, then the PDF, then what to do with it
+	content := input.Messages[0].Content
+	if len(input.System) != 1 || len(content) != 2 {
+		t.Fatalf("system blocks %d, user blocks %d", len(input.System), len(content))
 	}
-	if strings.Index(request, `"role":"system"`) > strings.Index(request, `"type":"file"`) ||
-		strings.Index(request, `"type":"file"`) > strings.Index(request, "Extract every problem") {
-		t.Errorf("the order should be the instructions, the PDF, then what to do with it")
+	if _, ok := content[0].(*types.ContentBlockMemberDocument); !ok {
+		t.Errorf("the PDF should come before the text that says what to do with it")
+	}
+	if text, ok := content[1].(*types.ContentBlockMemberText); !ok || !strings.Contains(text.Value, "Extract every problem") {
+		t.Errorf("the last block should say what to do")
+	}
+}
+
+func TestStructuredOutputPutsTheSchemaInTheRequestNotTheInstructions(t *testing.T) {
+	t.Setenv(structuredEnvVar, "on")
+	t.Setenv(citationsEnvVar, "off")
+	fake := &fakeBedrock{reply: answerWith(t)}
+	extractor := newBedrockExtractor(fake)
+
+	if _, err := extractor.Extract(context.Background(), []byte("%PDF-"), testTaxonomy, Scope{}); err != nil {
+		t.Fatalf("extract: %v", err)
+	}
+
+	input := fake.sent.input
+	format := input.OutputConfig.TextFormat
+	schema, _ := format.Structure.(*types.OutputFormatStructureMemberJsonSchema)
+	if format.Type != types.OutputFormatTypeJsonSchema || schema == nil || !strings.Contains(*schema.Value.Schema, `"enum":[12,13]`) {
+		t.Errorf("output config = %+v", format)
+	}
+	if strings.Contains(fake.sent.body, "Answer with one JSON object") {
+		t.Errorf("the instructions should not repeat the schema")
+	}
+	if document := fake.sent.document(); document.Citations != nil {
+		t.Errorf("citations were switched off: %+v", document.Citations)
+	}
+	// working out answers is held to its own schema in the same way
+	fake.reply = replyWith(t, "stop", `{"answers":[]}`)
+	if _, err := extractor.Solve(context.Background(), []Question{{Subtype: SubtypeIntegerType, Text: "a"}}); err != nil {
+		t.Fatalf("solve: %v", err)
+	}
+	if solved := fake.sent.input.OutputConfig; solved == nil || !strings.Contains(*solved.TextFormat.Structure.(*types.OutputFormatStructureMemberJsonSchema).Value.Schema, `"question"`) {
+		t.Errorf("the answers should be held to their schema: %+v", solved)
+	}
+}
+
+// With citations on, the model's text comes as a citations block, and it is read all the same.
+func TestExtractReadsTheTextOfACitationsBlock(t *testing.T) {
+	encoded, _ := json.Marshal(output{Problems: []problemOutput{validSingleChoice()}})
+	r := replyWith(t, "stop", string(encoded))
+	r.citedText = true
+	extractor, _ := extractorReturning(t, r)
+
+	result, err := extractor.Extract(context.Background(), []byte("%PDF-"), testTaxonomy, Scope{})
+
+	if err != nil || len(result.Problems) != 1 {
+		t.Errorf("got %+v, %v; want 1 problem", result, err)
 	}
 }
 
@@ -339,18 +453,11 @@ func TestExtractReportsWhyReadingFailed(t *testing.T) {
 		reply reply
 		check func(error) bool
 	}{
-		{"OpenRouter fails", reply{http.StatusBadGateway, `{"error":{"message":"upstream down"}}`}, func(err error) bool {
-			return err != nil && strings.Contains(err.Error(), "502") && strings.Contains(err.Error(), "upstream down")
+		{"Bedrock fails", reply{err: errors.New("ServiceUnavailableException: upstream down")}, func(err error) bool {
+			return err != nil && strings.Contains(err.Error(), "upstream down")
 		}},
-		{"the key is wrong", reply{http.StatusUnauthorized, `{"error":{"message":"No auth credentials found"}}`}, func(err error) bool {
-			return err != nil && strings.Contains(err.Error(), "401")
-		}},
-		{"the answer holds an error", reply{http.StatusOK, `{"error":{"message":"provider timed out"}}`}, func(err error) bool {
-			return err != nil && strings.Contains(err.Error(), "provider timed out")
-		}},
-		{"the answer has no choices", reply{http.StatusOK, `{"choices":[]}`}, func(err error) bool { return err != nil }},
-		{"the model refuses", reply{http.StatusOK, `{"choices":[{"finish_reason":"stop","message":{"content":"","refusal":"I cannot help"}}]}`},
-			func(err error) bool { return errors.Is(err, ErrRefused) }},
+		{"the answer has no message", reply{stop: types.StopReasonEndTurn, noMessage: true}, func(err error) bool { return err != nil }},
+		{"a guardrail stops it", reply{stop: types.StopReasonGuardrailIntervened}, func(err error) bool { return errors.Is(err, ErrRefused) }},
 		{"a filter stops it", replyWith(t, "content_filter", ""), func(err error) bool { return errors.Is(err, ErrRefused) }},
 		{"the answer is cut off", replyWith(t, "length", `{"problems":[`), func(err error) bool { return errors.Is(err, ErrTooLong) }},
 		{"the answer is not JSON", replyWith(t, "stop", "Here are your problems:"), func(err error) bool {
@@ -394,34 +501,32 @@ func TestExtractStopsWhenTheContextEnds(t *testing.T) {
 	}
 }
 
-// A server without a key still starts, and only says that reading PDFs is not set up.
-func TestNewOpenRouterExtractorNeedsAKey(t *testing.T) {
-	t.Setenv(apiKeyEnvVar, "")
-	if extractor := NewOpenRouterExtractor(); extractor != nil {
-		t.Errorf("without a key the extractor should be nil, got %T", extractor)
-	}
-
-	t.Setenv(apiKeyEnvVar, "test-key")
+func TestBedrockExtractorTakesItsModelAndLimitFromTheEnvironment(t *testing.T) {
 	t.Setenv(modelEnvVar, "")
-	extractor, ok := NewOpenRouterExtractor().(*OpenRouterExtractor)
-	if !ok || extractor.model != DefaultModel {
-		t.Errorf("with a key the model should be %q, got %+v", DefaultModel, extractor)
+	t.Setenv(maxTokensEnvVar, "")
+	t.Setenv(citationsEnvVar, "")
+	t.Setenv(structuredEnvVar, "")
+	extractor := newBedrockExtractor(&fakeBedrock{})
+	if extractor.modelID != DefaultModel || extractor.maxTokens != defaultMaxOutputTokens || !extractor.citations || extractor.structured {
+		t.Errorf("defaults: %+v", extractor)
 	}
 
-	t.Setenv(modelEnvVar, "deepseek/deepseek-v4.1-flash")
-	if extractor := NewOpenRouterExtractor().(*OpenRouterExtractor); extractor.model != "deepseek/deepseek-v4.1-flash" {
-		t.Errorf("OPENROUTER_MODEL should choose the model, got %q", extractor.model)
+	t.Setenv(modelEnvVar, "deepseek.v3.2")
+	t.Setenv(maxTokensEnvVar, "16000")
+	extractor = newBedrockExtractor(&fakeBedrock{})
+	if extractor.modelID != "deepseek.v3.2" || extractor.maxTokens != 16000 {
+		t.Errorf("BEDROCK_MODEL_ID and BEDROCK_MAX_OUTPUT_TOKENS should be used: %q, %d", extractor.modelID, extractor.maxTokens)
 	}
-}
 
-// Any other 400 is a real error and is not asked again.
-func TestExtractDoesNotAskAgainForOtherErrors(t *testing.T) {
-	extractor, sent := extractorReturning(t, reply{http.StatusBadRequest, `{"error":{"message":"PDF could not be parsed"}}`})
+	t.Setenv(citationsEnvVar, "off")
+	t.Setenv(structuredEnvVar, "ON")
+	if extractor = newBedrockExtractor(&fakeBedrock{}); extractor.citations || !extractor.structured {
+		t.Errorf("the switches should follow the environment: %+v", extractor)
+	}
 
-	_, err := extractor.Extract(context.Background(), []byte("%PDF-"), testTaxonomy, Scope{})
-
-	if err == nil || !strings.Contains(err.Error(), "400") || sent.body == "" {
-		t.Errorf("got %v", err)
+	t.Setenv(maxTokensEnvVar, "many")
+	if extractor = newBedrockExtractor(&fakeBedrock{}); extractor.maxTokens != defaultMaxOutputTokens {
+		t.Errorf("a limit that is not a number is ignored, got %d", extractor.maxTokens)
 	}
 }
 
@@ -444,7 +549,7 @@ func TestOptionsWithBareLatexGetDelimiters(t *testing.T) {
 	}
 }
 
-// A provider that does not enforce the schema can answer with the bare list of problems; that is read too.
+// A model that is not held to the schema can answer with the bare list of problems; that is read too.
 func TestExtractReadsABareListOfProblems(t *testing.T) {
 	encoded, _ := json.Marshal([]problemOutput{validSingleChoice(), validSingleChoice()})
 	extractor, _ := extractorReturning(t, replyWith(t, "stop", string(encoded)))
@@ -687,12 +792,12 @@ func TestSolveAnswersQuestionsAsText(t *testing.T) {
 	if !slices.Equal(worked[0].Answers, []string{"B"}) || worked[0].Solution != "One." || !slices.Equal(worked[1].Answers, []string{"3"}) {
 		t.Errorf("answers are not in the order asked: %+v", worked)
 	}
-	for _, want := range []string{"Pick one.", "B. y", "How many?", `"json_schema"`} {
+	for _, want := range []string{"Pick one.", "B. y", "How many?", "JSON schema"} {
 		if !strings.Contains(sent.body, want) {
 			t.Errorf("the request is missing %q: %s", want, sent.body)
 		}
 	}
-	if strings.Contains(sent.body, "application/pdf") {
+	if sent.document() != nil {
 		t.Errorf("no PDF should be sent to work out answers")
 	}
 }
@@ -718,22 +823,16 @@ func TestSolveReportsFailures(t *testing.T) {
 	}
 }
 
-// Questions are sent a few at a time, so a long list is several requests.
 func TestSolveSendsLongListsInBatches(t *testing.T) {
-	requests := 0
-	server := httptest.NewServer(http.HandlerFunc(func(responseWriter http.ResponseWriter, request *http.Request) {
-		requests++
-		body, _ := io.ReadAll(request.Body)
-		count := strings.Count(string(body), "\\nQuestion ")
+	fake := &fakeBedrock{respond: func(sent *sentRequest) reply {
+		count := strings.Count(sent.body, "\nQuestion ")
 		var items []string
 		for i := 1; i <= count; i++ {
 			items = append(items, `{"question":`+string(rune('0'+i))+`,"solution":"s","answers":["1"]}`)
 		}
-		text, _ := json.Marshal(`{"answers":[` + strings.Join(items, ",") + `]}`)
-		_, _ = responseWriter.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"content":` + string(text) + `}}]}`))
-	}))
-	defer server.Close()
-	extractor := &OpenRouterExtractor{apiKey: "k", model: DefaultModel, baseURL: server.URL, client: server.Client()}
+		return reply{stop: types.StopReasonEndTurn, text: `{"answers":[` + strings.Join(items, ",") + `]}`}
+	}}
+	extractor := newBedrockExtractor(fake)
 
 	questions := make([]Question, 6)
 	for i := range questions {
@@ -741,7 +840,7 @@ func TestSolveSendsLongListsInBatches(t *testing.T) {
 	}
 	worked, err := extractor.Solve(context.Background(), questions)
 
-	if err != nil || requests != 2 || len(worked) != 6 || len(worked[5].Answers) != 1 {
-		t.Errorf("requests %d, worked %d, err %v", requests, len(worked), err)
+	if err != nil || fake.calls != 2 || len(worked) != 6 || len(worked[5].Answers) != 1 {
+		t.Errorf("requests %d, worked %d, err %v", fake.calls, len(worked), err)
 	}
 }

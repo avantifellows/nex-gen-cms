@@ -2,101 +2,11 @@ package extraction
 
 import (
 	"bytes"
-	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
-	"log"
-	"net/http"
-	"os"
 	"slices"
 	"strings"
 )
-
-const (
-	// DefaultModel reads the PDFs unless OPENROUTER_MODEL names another. It takes PDFs, has a long context and
-	// supports structured output.
-	DefaultModel = "qwen/qwen3.7-plus"
-
-	modelEnvVar  = "OPENROUTER_MODEL"
-	apiKeyEnvVar = "OPENROUTER_API_KEY"
-
-	defaultBaseURL = "https://openrouter.ai/api/v1"
-
-	// maxOutputTokens leaves room for many problems in one reading (a problem takes a few hundred tokens).
-	maxOutputTokens = 32000
-
-	// maxErrorBodyBytes is how much of an error answer is kept for the log.
-	maxErrorBodyBytes = 2048
-
-)
-
-// OpenRouterExtractor reads PDFs with a model served through OpenRouter.
-type OpenRouterExtractor struct {
-	apiKey  string
-	model   string
-	baseURL string
-	client  *http.Client
-}
-
-// NewOpenRouterExtractor returns an extractor that calls OpenRouter, or nil when OPENROUTER_API_KEY is not set,
-// so that a server without a key still runs and only says that PDF reading is not set up. It returns the
-// interface, so that the nil can be compared with a plain nil.
-func NewOpenRouterExtractor() Extractor {
-	apiKey := os.Getenv(apiKeyEnvVar)
-	if apiKey == "" {
-		return nil
-	}
-	model := os.Getenv(modelEnvVar)
-	if model == "" {
-		model = DefaultModel
-	}
-	// no client timeout: the caller's context decides how long a reading may take
-	return &OpenRouterExtractor{apiKey: apiKey, model: model, baseURL: defaultBaseURL, client: &http.Client{}}
-}
-
-// chatResponse is the part of OpenRouter's answer that is used.
-type chatResponse struct {
-	Model   string `json:"model"`
-	Choices []struct {
-		FinishReason string `json:"finish_reason"`
-		Message      struct {
-			Content string `json:"content"`
-			Refusal string `json:"refusal"`
-		} `json:"message"`
-	} `json:"choices"`
-	Usage struct {
-		PromptTokens     int `json:"prompt_tokens"`
-		CompletionTokens int `json:"completion_tokens"`
-	} `json:"usage"`
-	// OpenRouter can answer 200 and still report that the model failed
-	Error *struct {
-		Message string `json:"message"`
-	} `json:"error"`
-}
-
-// Extract sends the PDF to the model and checks what comes back against the taxonomy.
-func (e *OpenRouterExtractor) Extract(ctx context.Context, pdf []byte, taxonomy Taxonomy, scope Scope) (*Result, error) {
-	response, err := e.send(ctx, e.request(pdf, taxonomy, scope))
-	if err != nil {
-		return nil, err
-	}
-
-	choice := response.Choices[0]
-	switch {
-	case choice.Message.Refusal != "" || choice.FinishReason == "content_filter":
-		return nil, fmt.Errorf("%w: the model declined", ErrRefused)
-	case choice.FinishReason == "length":
-		return nil, ErrTooLong
-	}
-
-	out, err := parseOutput(choice.Message.Content)
-	if err != nil {
-		return nil, fmt.Errorf("reading the model's answer: %w", err)
-	}
-	return buildResult(*out, taxonomy), nil
-}
 
 // parseOutput reads the model's JSON. The schema asks for {"problems": [...]}, but a provider that does not
 // enforce it can answer in another shape, so the shapes seen are all accepted: the object, the bare list, a list
@@ -137,75 +47,6 @@ func parseOutput(content string) (*output, error) {
 // hasContent tells a problem from the empty value that decoding a differently shaped JSON leaves behind.
 func hasContent(problem problemOutput) bool {
 	return problem.Question != "" || problem.Subtype != ""
-}
-
-// send posts one request and returns the model's answer once it has been checked to hold a choice.
-func (e *OpenRouterExtractor) send(ctx context.Context, params map[string]any) (*chatResponse, error) {
-	body, err := json.Marshal(params)
-	if err != nil {
-		return nil, fmt.Errorf("building the request: %w", err)
-	}
-	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, e.baseURL+"/chat/completions", bytes.NewReader(body))
-	if err != nil {
-		return nil, fmt.Errorf("building the request: %w", err)
-	}
-	httpRequest.Header.Set("Authorization", "Bearer "+e.apiKey)
-	httpRequest.Header.Set("Content-Type", "application/json")
-
-	httpResponse, err := e.client.Do(httpRequest)
-	if err != nil {
-		return nil, fmt.Errorf("asking OpenRouter to read the PDF: %w", err)
-	}
-	defer httpResponse.Body.Close()
-
-	if httpResponse.StatusCode != http.StatusOK {
-		detail, _ := io.ReadAll(io.LimitReader(httpResponse.Body, maxErrorBodyBytes))
-		return nil, fmt.Errorf("OpenRouter answered %d: %s", httpResponse.StatusCode, strings.TrimSpace(string(detail)))
-	}
-	var response chatResponse
-	if err := json.NewDecoder(httpResponse.Body).Decode(&response); err != nil {
-		return nil, fmt.Errorf("reading OpenRouter's answer: %w", err)
-	}
-	if response.Error != nil {
-		return nil, fmt.Errorf("OpenRouter reported an error: %s", response.Error.Message)
-	}
-	if len(response.Choices) == 0 {
-		return nil, fmt.Errorf("OpenRouter's answer has no choices")
-	}
-
-	log.Printf("bulk upload: model=%s input_tokens=%d output_tokens=%d", response.Model,
-		response.Usage.PromptTokens, response.Usage.CompletionTokens)
-	return &response, nil
-}
-
-// request builds the call: the instructions, then the PDF and what to do with it. The answer is held to a JSON
-// schema in which the topic and skill ids can only be ones of this chapter.
-func (e *OpenRouterExtractor) request(pdf []byte, taxonomy Taxonomy, scope Scope) map[string]any {
-	params := map[string]any{
-		"model":      e.model,
-		"max_tokens": maxOutputTokens,
-		"messages": []map[string]any{
-			{"role": "system", "content": systemPrompt},
-			{"role": "user", "content": []map[string]any{
-				{"type": "file", "file": map[string]any{
-					"filename":  "problems.pdf",
-					"file_data": "data:application/pdf;base64," + base64.StdEncoding.EncodeToString(pdf),
-				}},
-				{"type": "text", "text": userPrompt(taxonomy, scope)},
-			}},
-		},
-		"response_format": map[string]any{
-			"type": "json_schema",
-			"json_schema": map[string]any{
-				"name":   "problems",
-				"strict": true,
-				"schema": outputSchema(taxonomy),
-			},
-		},
-		// only providers that really enforce the schema may serve the request
-		"provider": map[string]any{"require_parameters": true},
-	}
-	return params
 }
 
 // stripCodeFence removes a ```json fence, which some models put around their answer even when asked for JSON only.
@@ -416,31 +257,9 @@ For each question, work out the answer. Write your working in "solution" first, 
 
 Write mathematical and chemical notation as LaTeX between \( and \), for example \( x^2 + 3x \), also in the solution. Never use dollar signs around formulas. Write plain text otherwise, never HTML or Markdown. Write in English.`
 
-// Solve asks the model to work out the answers of questions whose PDF gives none. The questions are sent as text,
-// a few at a time, and each answer comes back in the order asked.
-func (e *OpenRouterExtractor) Solve(ctx context.Context, questions []Question) ([]Worked, error) {
-	worked := make([]Worked, 0, len(questions))
-	for start := 0; start < len(questions); start += maxQuestionsPerSolve {
-		batch := questions[start:min(start+maxQuestionsPerSolve, len(questions))]
-		answers, err := e.solveBatch(ctx, batch)
-		if err != nil {
-			return nil, err
-		}
-		worked = append(worked, answers...)
-	}
-	return worked, nil
-}
 
-func (e *OpenRouterExtractor) solveBatch(ctx context.Context, questions []Question) ([]Worked, error) {
-	var prompt strings.Builder
-	prompt.WriteString("Answer these questions.\n")
-	for index, question := range questions {
-		fmt.Fprintf(&prompt, "\nQuestion %d (%s):\n%s\n", index+1, question.Subtype, strings.TrimSpace(question.Text))
-		for position, option := range question.Options {
-			fmt.Fprintf(&prompt, "%c. %s\n", 'A'+position, strings.TrimSpace(option))
-		}
-	}
-
+// solveSchema is the structure of the answers to a batch of questions.
+func solveSchema() map[string]any {
 	text := map[string]any{"type": "string"}
 	answer := map[string]any{
 		"type":                 "object",
@@ -452,40 +271,30 @@ func (e *OpenRouterExtractor) solveBatch(ctx context.Context, questions []Questi
 			{"answers", map[string]any{"type": "array", "items": text}},
 		},
 	}
-	response, err := e.send(ctx, map[string]any{
-		"model":      e.model,
-		"max_tokens": maxOutputTokens,
-		"messages": []map[string]any{
-			{"role": "system", "content": solveSystemPrompt},
-			{"role": "user", "content": prompt.String()},
-		},
-		"response_format": map[string]any{
-			"type": "json_schema",
-			"json_schema": map[string]any{
-				"name":   "answers",
-				"strict": true,
-				"schema": map[string]any{
-					"type":                 "object",
-					"additionalProperties": false,
-					"required":             []string{"answers"},
-					"properties":           map[string]any{"answers": map[string]any{"type": "array", "items": answer}},
-				},
-			},
-		},
-		"provider": map[string]any{"require_parameters": true},
-	})
-	if err != nil {
-		return nil, err
+	return map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"required":             []string{"answers"},
+		"properties":           map[string]any{"answers": map[string]any{"type": "array", "items": answer}},
 	}
+}
 
-	choice := response.Choices[0]
-	switch {
-	case choice.Message.Refusal != "" || choice.FinishReason == "content_filter":
-		return nil, fmt.Errorf("%w: the model declined", ErrRefused)
-	case choice.FinishReason == "length":
-		return nil, ErrTooLong
+// solvePrompt lists the questions of one batch, numbered from 1.
+func solvePrompt(questions []Question) string {
+	var prompt strings.Builder
+	prompt.WriteString("Answer these questions.\n")
+	for index, question := range questions {
+		fmt.Fprintf(&prompt, "\nQuestion %d (%s):\n%s\n", index+1, question.Subtype, strings.TrimSpace(question.Text))
+		for position, option := range question.Options {
+			fmt.Fprintf(&prompt, "%c. %s\n", 'A'+position, strings.TrimSpace(option))
+		}
 	}
+	return prompt.String()
+}
 
+// parseSolved reads the model's answers to a batch and gives them back in the order the questions were asked. A
+// question the model skipped is left without an answer.
+func parseSolved(content string, count int) ([]Worked, error) {
 	var out struct {
 		Answers []struct {
 			Question int      `json:"question"`
@@ -493,15 +302,25 @@ func (e *OpenRouterExtractor) solveBatch(ctx context.Context, questions []Questi
 			Answers  []string `json:"answers"`
 		} `json:"answers"`
 	}
-	if err := json.Unmarshal([]byte(stripCodeFence(choice.Message.Content)), &out); err != nil {
+	if err := json.Unmarshal([]byte(stripCodeFence(content)), &out); err != nil {
 		return nil, fmt.Errorf("reading the model's answers: %w", err)
 	}
 
-	worked := make([]Worked, len(questions))
+	worked := make([]Worked, count)
 	for _, item := range out.Answers {
-		if item.Question >= 1 && item.Question <= len(questions) {
+		if item.Question >= 1 && item.Question <= count {
 			worked[item.Question-1] = Worked{Answers: answered(item.Answers), Solution: item.Solution}
 		}
 	}
 	return worked, nil
+}
+
+// schemaInstruction is added to the instructions of a model that cannot be held to a schema by the request: it asks
+// for the JSON by itself, and what comes back is checked again afterwards.
+func schemaInstruction(schema map[string]any) (string, error) {
+	encoded, err := json.Marshal(schema)
+	if err != nil {
+		return "", err
+	}
+	return "\n\nAnswer with one JSON object and nothing else: no introduction, no Markdown, no code fence. The JSON must follow this JSON schema exactly, with its fields in this order:\n" + string(encoded), nil
 }

@@ -189,7 +189,7 @@ func (h *ProblemsHandler) uploadBulkProblemsPDF(responseWriter http.ResponseWrit
 
 	if h.jobs == nil {
 		writeBulkUploadError(responseWriter, http.StatusServiceUnavailable,
-			"Reading PDFs is not set up on this server: OPENROUTER_API_KEY is missing.")
+			"Reading PDFs is not set up on this server: it has no AWS credentials for Amazon Bedrock.")
 		return
 	}
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
@@ -234,7 +234,7 @@ func (h *ProblemsHandler) BulkUploadProgress(responseWriter http.ResponseWriter,
 	}
 	if h.jobs == nil {
 		writeBulkUploadError(responseWriter, http.StatusServiceUnavailable,
-			"Reading PDFs is not set up on this server: OPENROUTER_API_KEY is missing.")
+			"Reading PDFs is not set up on this server: it has no AWS credentials for Amazon Bedrock.")
 		return
 	}
 	snapshot, ok := h.jobs.Get(request.URL.Query().Get("job"), bulkUploadOwner(request))
