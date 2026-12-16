@@ -15,9 +15,20 @@
 <script>
     var chipClass = ".chip";
 
+    // ids whose add request is in flight. The left "+" row is removed only once the server responds, so
+    // without this a second click in that window would add the same problem twice.
+    // (kept on window: this script re-runs on every list reload, which would reset a plain var)
+    window.pendingAddIds = window.pendingAddIds || new Set();
+
     function addQuestionToTest(btn) {
         return new Promise((resolve) => {
             const dataset = btn.dataset;
+
+            // Never add a problem that is already in the test or already being added
+            if (window.pendingAddIds.has(dataset.id) || document.getElementById("problem-" + dataset.id)) {
+                resolve();
+                return;
+            }
             // unary operator + is used to convert string to number
             // Use parent subject id, because we want to show biology as section for zoology & botany
             const subjectId = +(dataset.subjectParent || dataset.subject);
@@ -52,10 +63,21 @@
                 ? buildInstructionsLangMap(subjectRule)
                 : {};
 
+            window.pendingAddIds.add(dataset.id);
+            // Show that the add is in progress. The row is removed when the server responds, so until then
+            // the button would look clickable but do nothing.
+            btn.disabled = true;
+            btn.classList.add("opacity-50", "cursor-not-allowed");
             // Hook a one-time global listener that just closes over this specific button's data
             const handler = createAfterRequestHandler(difficulty, insertAfterId, questionsTableBody, resolve, newSubjectInstructions);
             document.body.addEventListener("htmx:afterRequest", handler);
 
+            // a failed add leaves the row in place, so the button must work again for a retry
+            const release = () => {
+                window.pendingAddIds.delete(dataset.id);
+                btn.disabled = false;
+                btn.classList.remove("opacity-50", "cursor-not-allowed");
+            };
             htmx.ajax("POST", "/add-question-to-test", {
                 target: btn.closest("tr"),
                 swap: "delete",
@@ -70,7 +92,7 @@
                     "test-id": testId,
                     "exam-id": String(examId)
                 }
-            });
+            }).then(release, release);
         });
     }
 
