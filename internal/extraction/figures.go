@@ -51,8 +51,11 @@ func marker(number int) string { return fmt.Sprintf("[[figure %d]]", number) }
 const (
 	// figureDPI is the resolution the pages are drawn at before a figure is cropped out of them.
 	figureDPI = 150
-	// figureGap is how far apart, in points, two pieces of a picture can be and still be one figure.
-	figureGap = 10.0
+	// figureGap is how far apart, in points, two pieces of a picture can be and still be one figure. It is small,
+	// since the pieces of one drawing touch, while pictures that are options of one problem lie a few points apart.
+	figureGap = 3.0
+	// gridBucket is how close, in points, two pictures must be to count as in the same row or column.
+	gridBucket = 10.0
 	// smallestFigure is the side, in points, below which a piece is a line or a bullet and not a figure.
 	smallestFigure = 12.0
 	// cropPadding is added around a figure, as a fraction of its size, so that labels at its edge are kept.
@@ -373,7 +376,7 @@ func withoutTiling(boxes [][4]float64) [][4]float64 {
 func distinctRows(boxes [][4]float64) int {
 	rows := map[int]bool{}
 	for _, box := range boxes {
-		rows[int(math.Round(box[1]/figureGap))] = true
+		rows[int(math.Round(box[1]/gridBucket))] = true
 	}
 	return len(rows)
 }
@@ -381,7 +384,7 @@ func distinctRows(boxes [][4]float64) int {
 func distinctColumns(boxes [][4]float64) int {
 	columns := map[int]bool{}
 	for _, box := range boxes {
-		columns[int(math.Round(box[0]/figureGap))] = true
+		columns[int(math.Round(box[0]/gridBucket))] = true
 	}
 	return len(columns)
 }

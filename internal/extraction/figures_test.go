@@ -370,3 +370,15 @@ func TestFiguresDropATiledWatermarkButKeepSameSizedOptions(t *testing.T) {
 		t.Errorf("four same-sized options are four figures: %+v", got)
 	}
 }
+
+// The four pictures that are the options of a problem lie a few points apart in a grid of two by two. They are four
+// figures, not one picture, even though the ones in a column are close.
+func TestFiguresKeepOptionsApartThatLieAFewPointsApart(t *testing.T) {
+	figures := figuresOf([]layoutElement{
+		picture(1, [4]float64{52, 666, 158, 699}), picture(1, [4]float64{303, 656, 413, 699}),
+		picture(1, [4]float64{52, 617, 163, 651}), picture(1, [4]float64{303, 607, 413, 651}),
+	})
+	if len(figures) != 4 {
+		t.Errorf("found %d figures, want the 4 options: %+v", len(figures), figures)
+	}
+}
