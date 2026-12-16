@@ -269,3 +269,48 @@ func TestJobSolvesWhatAFailedChunkWouldHaveAnswered(t *testing.T) {
 		t.Errorf("problems %+v, failed %d", snapshot.Problems, len(snapshot.FailedChunks()))
 	}
 }
+
+// The key of a paper is printed as a list of answers and again as worked solutions, which gives two entries for
+// each number. The problem gets the answer of the list and the solution of the second entry, whatever the order.
+func TestApplyKeyJoinsAnAnswerListAndItsSolutions(t *testing.T) {
+	problems := []Extracted{problemRead(t, "1"), problemRead(t, "2"), problemRead(t, "3")}
+	key := []KeyEntry{
+		{Number: 1, Answers: []string{"4"}}, {Number: 2, Answers: []string{"2"}}, {Number: 3, Answers: []string{"3"}},
+		{Number: 1, Solution: "One is worked out."}, {Number: 2, Answers: []string{"2"}, Solution: "Two is worked out."},
+		{Number: 3, Solution: "Three is worked out."},
+	}
+
+	got, rejected := applyKey(problems, nil, key, testTaxonomy)
+
+	if len(got) != 3 || len(rejected) != 0 {
+		t.Fatalf("got %d problems, %d rejected", len(got), len(rejected))
+	}
+	for i, want := range []struct{ answer, solution string }{
+		{"4", "<p>One is worked out.</p>"}, {"2", "<p>Two is worked out.</p>"}, {"3", "<p>Three is worked out.</p>"},
+	} {
+		if answers := answersOf(got[i]); !slices.Equal(answers, []string{want.answer}) || solutionOf(got[i]) != want.solution {
+			t.Errorf("problem %d: answers %v, solution %q; want %s and %q", i+1, answers, solutionOf(got[i]), want.answer, want.solution)
+		}
+		if got[i].AnswerSolved {
+			t.Errorf("problem %d came from the key, not from the model", i+1)
+		}
+	}
+}
+
+// A paper that numbers its sections again keeps its sections apart, with the answer list and the solutions of each
+// folded into it, when both are printed section by section.
+func TestApplyKeyFoldsEachSectionOfARepeatedNumbering(t *testing.T) {
+	problems := []Extracted{problemRead(t, "1"), problemRead(t, "1")}
+	key := []KeyEntry{
+		{Number: 1, Answers: []string{"A"}}, {Number: 1, Answers: []string{"B"}},
+		{Number: 1, Solution: "First."}, {Number: 1, Solution: "Second."},
+		{Number: 1, Solution: "ignored third"},
+	}
+
+	got, _ := applyKey(problems, nil, key, testTaxonomy)
+
+	if len(got) != 2 || !slices.Equal(answersOf(got[0]), []string{"1"}) || !slices.Equal(answersOf(got[1]), []string{"2"}) ||
+		solutionOf(got[0]) != "<p>First.</p>" {
+		t.Errorf("got %+v", got)
+	}
+}

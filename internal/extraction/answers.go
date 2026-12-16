@@ -20,6 +20,17 @@ func applyKey(problems []Extracted, rejected []Rejected, key []KeyEntry, taxonom
 	for _, entry := range key {
 		entries[entry.Number] = append(entries[entry.Number], entry)
 	}
+	// a key is often printed twice: as a list of answers, then again with a worked solution for each. Both give
+	// entries with the same number, and the problem has to get what is in either, not only the first.
+	problemsNumbered := map[int]int{}
+	for _, problem := range problems {
+		problemsNumbered[problem.Number]++
+	}
+	for number, found := range entries {
+		if wanted := problemsNumbered[number]; wanted > 0 && len(found) > wanted {
+			entries[number] = foldEntries(found, wanted)
+		}
+	}
 
 	seen := map[int]int{} // how many problems of each number have been met
 	kept := problems[:0:0]
@@ -45,6 +56,24 @@ func applyKey(problems []Extracted, rejected []Rejected, key []KeyEntry, taxonom
 		kept = append(kept, *completed)
 	}
 	return kept, rejected
+}
+
+// foldEntries joins the entries of one number into the given count, entry j into place j mod count, so that an
+// answer list followed by solutions, which both number the same problems in the same order, become one entry
+// each. Of the entries that share a place, the first answer and the first solution found are kept.
+func foldEntries(entries []KeyEntry, count int) []KeyEntry {
+	folded := make([]KeyEntry, count)
+	for j, entry := range entries {
+		place := &folded[j%count]
+		place.Number = entry.Number
+		if len(answered(place.Answers)) == 0 {
+			place.Answers = entry.Answers
+		}
+		if place.Solution == "" {
+			place.Solution = entry.Solution
+		}
+	}
+	return folded
 }
 
 func rejectedProblem(problem Extracted, reason string) Rejected {
