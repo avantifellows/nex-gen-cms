@@ -90,7 +90,7 @@ How to write the text fields ("question", "options", "solution"):
 Problem types ("subtype"):
 - mcq_single_answer: one correct option among several.
 - mcq_multiple_answer: one or more correct options among several.
-- matrix_match: match items of one list with items of another; the options are the possible matchings and the answer is the correct option(s).
+- matrix_match: match items of one list with items of another; the options are the possible matchings and the answer is the one correct option.
 - integer_type: the answer is a single whole number.
 - numerical_answer: the answer is a number, which can have decimals, or a range given as a minimum and a maximum.
 

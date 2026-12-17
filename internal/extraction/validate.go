@@ -240,8 +240,9 @@ func choiceAnswers(raw problemOutput) (answers []string, reason string) {
 	if len(numbers) == 0 {
 		return nil, "It has no answer."
 	}
-	if raw.Subtype == SubtypeMCQSingleAnswer && len(numbers) != 1 {
-		return nil, "A single answer problem must have exactly one answer."
+	// the editor takes one answer for a matrix match, as for a single answer problem
+	if (raw.Subtype == SubtypeMCQSingleAnswer || raw.Subtype == SubtypeMatrixMatch) && len(numbers) != 1 {
+		return nil, "A single answer or matrix match problem must have exactly one answer."
 	}
 	for _, number := range numbers {
 		answers = append(answers, fmt.Sprint(number))

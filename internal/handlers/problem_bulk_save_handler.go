@@ -105,6 +105,15 @@ func (h *ProblemsHandler) SaveBulkUploadProblems(responseWriter http.ResponseWri
 	var numbers []int // the number in the result table of each payload
 	for index, extracted := range snapshot.Problems {
 		number := index + 1
+		// the type that was chosen on the screen, when it is not the one the model read
+		if chosen := request.Form.Get(fmt.Sprintf("subtype-%d", number)); chosen != "" {
+			changed, reason := extracted.WithSubtype(chosen)
+			if reason != "" {
+				saved.Failed = append(saved.Failed, bulkUploadSkipped{Number: number, Detail: reason})
+				continue
+			}
+			extracted = *changed
+		}
 		duplicate, err := h.similarProblemCodes(extracted.Problem, curriculumID)
 		if err != nil {
 			log.Printf("bulk upload: checking problem %d for duplicates: %v", number, err)

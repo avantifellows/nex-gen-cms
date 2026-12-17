@@ -393,6 +393,7 @@ func TestExtractRejectsWhatCannotBeSaved(t *testing.T) {
 		{"answer outside the options", with(func(p *problemOutput) { p.Answers = []string{"E"} }), "not one of the options"},
 		{"answer that is not a letter", with(func(p *problemOutput) { p.Answers = []string{"Newton"} }), "not one of the options"},
 		{"two answers to a single answer problem", with(func(p *problemOutput) { p.Answers = []string{"A", "B"} }), "exactly one"},
+		{"two answers to a matrix match problem", with(func(p *problemOutput) { p.Subtype = SubtypeMatrixMatch; p.Answers = []string{"A", "B"} }), "exactly one"},
 		{"integer with a decimal", problemOutput{Question: "q", Subtype: SubtypeIntegerType, Answers: []string{"2.5"}, Difficulty: "easy"}, "whole number"},
 		{"integer with two answers", problemOutput{Question: "q", Subtype: SubtypeIntegerType, Answers: []string{"1", "2"}, Difficulty: "easy"}, "whole number"},
 		{"numerical with three decimals", problemOutput{Question: "q", Subtype: SubtypeNumericalAnswer, Answers: []string{"1.234"}, Difficulty: "easy"}, "2 decimal places"},

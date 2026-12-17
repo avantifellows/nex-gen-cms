@@ -84,18 +84,40 @@ type bulkUploadProgress struct {
 
 // bulkUploadRow is a problem read from the PDF, as the result table shows it.
 type bulkUploadRow struct {
-	Number       int
-	Pages        string
-	Subtype      string
-	Difficulty   string
-	Topics       []string
-	Skills       []string
-	Question     template.HTML // already escaped by the extraction package, so safe to show as it is
-	Options      []bulkUploadOption
-	Answers      string
-	Solution     template.HTML
-	HasFigure    bool
-	AnswerSolved bool
+	Number  int
+	Pages   string
+	Subtype string
+	// SubtypeChoices are the types the problem can be changed to before it is saved, when there are any
+	SubtypeChoices []bulkUploadSubtype
+	Difficulty     string
+	Topics         []string
+	Skills         []string
+	Question       template.HTML // already escaped by the extraction package, so safe to show as it is
+	Options        []bulkUploadOption
+	Answers        string
+	Solution       template.HTML
+	HasFigure      bool
+	AnswerSolved   bool
+}
+
+// bulkUploadSubtype is a problem type as the dropdown of a row shows it.
+type bulkUploadSubtype struct {
+	Value string
+	Label string
+}
+
+// bulkUploadSubtypeChoices are the types a problem read as this one can be changed to, or none when it has no
+// other that keeps its answer.
+func bulkUploadSubtypeChoices(subtype string) []bulkUploadSubtype {
+	like := extraction.SubtypesLike(subtype)
+	if len(like) < 2 {
+		return nil
+	}
+	choices := make([]bulkUploadSubtype, 0, len(like))
+	for _, value := range like {
+		choices = append(choices, bulkUploadSubtype{Value: value, Label: strings.Title(strings.ReplaceAll(value, "_", " "))}) //nolint:staticcheck // plain ASCII names
+	}
+	return choices
 }
 
 // bulkUploadOption is one option of a multiple choice problem, with its letter.
@@ -337,18 +359,19 @@ func newBulkUploadRows(problems []extraction.Extracted, taxonomy extraction.Taxo
 		problem := extracted.Problem
 		content := problem.LangVersions[0].MetaData
 		rows = append(rows, bulkUploadRow{
-			Number:       index + 1,
-			Pages:        extracted.Pages,
-			Subtype:      problem.Subtype,
-			Difficulty:   problem.DifficultyLevel,
-			Topics:       names(taxonomy.Topics, problem.TopicIDs),
-			Skills:       names(taxonomy.Skills, problem.SkillIDs),
-			Question:     content.Question,
-			Options:      bulkUploadOptions(content.Options),
-			Answers:      bulkUploadAnswers(content),
-			Solution:     bulkUploadSolution(content),
-			HasFigure:    extracted.HasFigure,
-			AnswerSolved: extracted.AnswerSolved,
+			Number:         index + 1,
+			Pages:          extracted.Pages,
+			Subtype:        problem.Subtype,
+			SubtypeChoices: bulkUploadSubtypeChoices(problem.Subtype),
+			Difficulty:     problem.DifficultyLevel,
+			Topics:         names(taxonomy.Topics, problem.TopicIDs),
+			Skills:         names(taxonomy.Skills, problem.SkillIDs),
+			Question:       content.Question,
+			Options:        bulkUploadOptions(content.Options),
+			Answers:        bulkUploadAnswers(content),
+			Solution:       bulkUploadSolution(content),
+			HasFigure:      extracted.HasFigure,
+			AnswerSolved:   extracted.AnswerSolved,
 		})
 	}
 	return rows

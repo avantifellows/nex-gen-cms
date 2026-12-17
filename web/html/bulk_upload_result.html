@@ -44,7 +44,15 @@
                         </details>
                         {{ end }}
                     </td>
-                    <td>{{ .Subtype }}</td>
+                    <td>
+                        {{ if .SubtypeChoices }}
+                        <!-- the model's guess of the type can be corrected here, until the problems are saved -->
+                        <select name="subtype-{{ .Number }}" class="border border-border rounded-sm px-2 py-1 text-sm bg-bg-card" aria-label="Type of problem {{ .Number }}">
+                            {{ $current := .Subtype }}
+                            {{ range .SubtypeChoices }}<option value="{{ .Value }}"{{ if eq .Value $current }} selected{{ end }}>{{ .Label }}</option>{{ end }}
+                        </select>
+                        {{ else }}{{ .Subtype }}{{ end }}
+                    </td>
                     <td>{{ .Difficulty }}</td>
                     <td>{{ range $i, $name := .Topics }}{{ if $i }}, {{ end }}{{ $name }}{{ end }}</td>
                     <td>{{ range $i, $name := .Skills }}{{ if $i }}, {{ end }}{{ $name }}{{ end }}</td>
@@ -59,7 +67,7 @@
     <div id="bulk-upload-save" class="space-y-3">
         <button id="bulk-upload-save-btn" type="button" class="btn-primary"
             hx-post="/chapter/bulk-upload/save?job={{ .JobID }}"
-            hx-include="#curriculum-dropdown, #grade-dropdown, #subject-dropdown, [name=chapter_id]"
+            hx-include="#curriculum-dropdown, #grade-dropdown, #subject-dropdown, [name=chapter_id], #bulk-upload-problems select"
             hx-encoding="application/x-www-form-urlencoded" hx-target="#bulk-upload-save-outcome" hx-swap="innerHTML"
             hx-disabled-elt="this"
             hx-on::after-request="if (event.detail.xhr.status === 200) this.hidden = true">

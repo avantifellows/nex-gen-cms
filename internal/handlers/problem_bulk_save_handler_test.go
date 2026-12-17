@@ -336,3 +336,63 @@ func TestTheResultOffersToSaveWhatWasRead(t *testing.T) {
 		t.Errorf("no save button for no problems: %s", got.Body.String())
 	}
 }
+
+func TestSavingUsesTheTypesChosenOnTheScreen(t *testing.T) {
+	db := &fakeDB{}
+	handler := newSavingTestHandler(t, &fakeExtractor{result: twoProblems()}, db)
+	jobID := readTwoProblems(t, handler)
+
+	fields := saveFields()
+	fields.Set("subtype-1", extraction.SubtypeMCQMultipleAnswer)
+	fields.Set("subtype-2", extraction.SubtypeNumericalAnswer)
+	recorder := saveBulkProblems(handler, jobID, fields)
+
+	if !strings.Contains(recorder.Body.String(), "Saved 2 problems") {
+		t.Fatalf("body: %s", recorder.Body.String())
+	}
+	created := db.createdProblems()
+	if len(created) != 2 || created[0]["subtype"] != extraction.SubtypeMCQMultipleAnswer || created[1]["subtype"] != extraction.SubtypeNumericalAnswer {
+		t.Errorf("subtypes = %v, %v", created[0]["subtype"], created[1]["subtype"])
+	}
+	// a type that is not changed is saved as it was read
+	again := saveBulkProblems(handler, jobID, saveFields())
+	if !strings.Contains(again.Body.String(), "Saved 2 problems") || db.createdProblems()[2]["subtype"] != extraction.SubtypeMCQSingleAnswer {
+		t.Errorf("unchanged: %s", again.Body.String())
+	}
+}
+
+func TestSavingRefusesATypeThatTheAnswerDoesNotFit(t *testing.T) {
+	db := &fakeDB{}
+	handler := newSavingTestHandler(t, &fakeExtractor{result: twoProblems()}, db)
+	jobID := readTwoProblems(t, handler)
+
+	fields := saveFields()
+	fields.Set("subtype-1", extraction.SubtypeIntegerType) // choice answers cannot become a value
+	fields.Set("subtype-2", "nonsense")
+	body := saveBulkProblems(handler, jobID, fields).Body.String()
+
+	for _, want := range []string{"No problems were saved.", "2 problems could not be saved", "Problem 1:", "Problem 2:", "cannot be changed"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body lacks %q: %s", want, body)
+		}
+	}
+	if len(db.createdProblems()) != 0 {
+		t.Errorf("nothing should have been saved: %v", db.createdProblems())
+	}
+}
+
+func TestTheResultLetsTheTypeBeChangedWithinItsFamily(t *testing.T) {
+	handler := newSavingTestHandler(t, &fakeExtractor{result: twoProblems()}, &fakeDB{})
+	body := postBulkUploadTo(t, handler, validBulkUploadFields(), &bulkUploadFile{"paper.pdf", pdfBytes(1 << 10)}).Body.String()
+
+	for _, want := range []string{`name="subtype-1"`, `name="subtype-2"`,
+		`<option value="mcq_single_answer" selected>`, `<option value="mcq_multiple_answer">`, `<option value="matrix_match">`,
+		`<option value="integer_type" selected>`, `<option value="numerical_answer">`, "#bulk-upload-problems select"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("result lacks %q", want)
+		}
+	}
+	if strings.Contains(body, `value="comprehension"`) || strings.Contains(body, `name="subtype-1"><option value="integer_type"`) {
+		t.Errorf("only types of the same family are offered: %s", body)
+	}
+}
