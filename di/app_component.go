@@ -90,9 +90,14 @@ func NewAppComponent() (*AppComponent, error) {
 	skillsHandler := handlers.NewSkillsHandler(skillsService)
 	testsHandler := handlers.NewTestsHandler(testsService, subjectsService, problemsService, testRulesService,
 		curriculumsService, gradesService, examsService, pdfStore)
+	extractor := extraction.NewBedrockExtractor()
 	problemsHandler := handlers.NewProblemsHandler(problemsService, skillsService, subjectsService, topicsService,
-		chaptersService, tagsService, extraction.NewBedrockExtractor())
+		chaptersService, tagsService, extractor)
 	if finder := extraction.NewODLFigureFinder(); finder != nil {
+		// the figures of a scanned page are found by the model that reads the PDF
+		if locator, ok := extractor.(extraction.FigureLocator); ok {
+			finder.WithLocator(locator)
+		}
 		problemsHandler.CropFigures(finder)
 	}
 	tagsHandler := handlers.NewTagsHandler(tagsService)

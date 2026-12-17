@@ -18,9 +18,11 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/avantifellows/nex-gen-cms/internal/models"
+	"github.com/pdfcpu/pdfcpu/pkg/api"
 )
 
 // A Figure is a picture, graph or diagram of the PDF, cropped out of its page. Pictures that the PDF holds as
@@ -33,7 +35,9 @@ type Figure struct {
 	Where  string
 	Before string
 	After  string
-	PNG    []byte
+	// Label says what the model found it to be, for a figure on a scanned page, where there is no text around it.
+	Label string
+	PNG   []byte
 
 	box [4]float64 // left, bottom, right, top, in PDF points with 0 at the bottom of the page
 }
@@ -67,6 +71,19 @@ const (
 	repeatedOnPages = 3
 	// tilingPieces is how many pictures of one height on a page, laid out as a grid, make a tiled watermark.
 	tilingPieces = 8
+	// A page is a scan when one picture covers most of it. Scans leave a margin (about 91% to 97% of the page in
+	// practice), so the share is not 100%. A page with text is only taken for a scan when the picture covers
+	// nearly all of it, since a big diagram next to its question can cover more than half; a page with no text at
+	// all, which is what a scan without text recognition is, is a scan from a smaller share, for a cropped scan.
+	scannedShare         = 0.85
+	scannedTextlessShare = 0.6
+	// regionPadding is added around a figure that the model located, as a fraction of the page, since a model
+	// places a box a little tight or a little off; smallestRegion and largestRegion bound its share of the page.
+	regionPadding  = 0.012
+	smallestRegion = 0.003
+	largestRegion  = 0.85
+	// locateParallel is how many scanned pages are looked at by the model at once.
+	locateParallel = 4
 )
 
 // layoutElement is one piece of the page as the layout tool reports it.
@@ -81,9 +98,10 @@ type layoutElement struct {
 // and draws the pages with Poppler's pdftoppm to crop the pictures out of them. Both are programs on the server:
 // Python with opendataloader-pdf and Java, and poppler-utils. Without them nothing is found.
 type ODLFigureFinder struct {
-	script string
-	python string
-	ppm    string
+	script  string
+	python  string
+	ppm     string
+	locator FigureLocator
 }
 
 // NewODLFigureFinder returns the finder, or nil, logging why, when a program it needs is missing, so that PDFs
@@ -155,35 +173,187 @@ func (f *ODLFigureFinder) Find(ctx context.Context, pdf []byte) ([]Figure, error
 	if err != nil {
 		return nil, err
 	}
+	// a scanned page is one picture the size of the page, which tells nothing about the figures on it
+	elements, scanned := withoutScannedPages(elements, pageSizes(pdf))
 	figures := figuresOf(elements)
 
-	// draw each page that has a figure once, and crop the figures out of it
-	pages := map[int][]int{}
-	for index, figure := range figures {
-		pages[figure.Page] = append(pages[figure.Page], index)
+	// draw each page that has a figure, or is scanned, once
+	needed := map[int]bool{}
+	for _, figure := range figures {
+		needed[figure.Page] = true
 	}
-	for page, indexes := range pages {
-		drawn, err := f.drawPage(ctx, path, dir, page)
+	if f.locator != nil {
+		for _, page := range scanned {
+			needed[page] = true
+		}
+	}
+	drawn := map[int]drawnPage{}
+	for page := range needed {
+		pageImage, err := f.drawPage(ctx, path, dir, page)
 		if err != nil {
 			return nil, err
 		}
-		for _, index := range indexes {
-			crop, err := cropFigure(drawn, figures[index].box)
-			if err != nil {
-				log.Printf("bulk upload: cropping figure %d on page %d: %v", figures[index].Number, page, err)
-				continue
-			}
-			figures[index].PNG = crop
-		}
+		drawn[page] = pageImage
 	}
 
 	found := figures[:0]
 	for _, figure := range figures {
-		if len(figure.PNG) > 0 {
-			found = append(found, figure)
+		crop, err := cropFigure(drawn[figure.Page].image, figure.box)
+		if err != nil {
+			log.Printf("bulk upload: cropping figure %d on page %d: %v", figure.Number, figure.Page, err)
+			continue
 		}
+		figure.PNG = crop
+		found = append(found, figure)
+	}
+	if f.locator != nil {
+		found = append(found, f.locateOnScanned(ctx, scanned, drawn)...)
+	}
+
+	// the numbers run over the whole PDF, in the order of the pages
+	sort.SliceStable(found, func(a, b int) bool { return found[a].Page < found[b].Page })
+	for i := range found {
+		found[i].Number = i + 1
 	}
 	return found, nil
+}
+
+// drawnPage is a page of the PDF as a picture, kept as it was written and as it was read.
+type drawnPage struct {
+	png   []byte
+	image image.Image
+}
+
+// A FigureLocator finds the figures on a picture of a page, which is the only way to find them on a scanned page.
+type FigureLocator interface {
+	Locate(ctx context.Context, page []byte) ([]Region, error)
+}
+
+// Region is a figure the model located on a page: where it is, as fractions of the page measured from its top left
+// corner, and what it is, in a few words.
+type Region struct {
+	Label  string
+	Left   float64
+	Top    float64
+	Right  float64
+	Bottom float64
+}
+
+// WithLocator makes the finder find the figures of scanned pages with the model. Without it they are not found.
+func (f *ODLFigureFinder) WithLocator(locator FigureLocator) *ODLFigureFinder {
+	f.locator = locator
+	return f
+}
+
+// locateOnScanned asks the model for the figures of each scanned page, a few pages at a time. A page that fails is
+// left without figures, so its figures are described in words, as they are when nothing is found.
+func (f *ODLFigureFinder) locateOnScanned(ctx context.Context, pages []int, drawn map[int]drawnPage) []Figure {
+	results := make([][]Figure, len(pages))
+	var wait sync.WaitGroup
+	slots := make(chan struct{}, locateParallel)
+	for index, page := range pages {
+		wait.Add(1)
+		slots <- struct{}{}
+		go func() {
+			defer wait.Done()
+			defer func() { <-slots }()
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					log.Printf("bulk upload: finding the figures of scanned page %d panicked: %v", page, recovered)
+				}
+			}()
+			regions, err := f.locator.Locate(ctx, drawn[page].png)
+			if err != nil {
+				log.Printf("bulk upload: finding the figures of scanned page %d: %v", page, err)
+				return
+			}
+			results[index] = figuresOfRegions(page, drawn[page].image, regions)
+		}()
+	}
+	wait.Wait()
+
+	var located []Figure
+	for _, figures := range results {
+		located = append(located, figures...)
+	}
+	return located
+}
+
+// figuresOfRegions cuts the figures that the model located out of the page. A region that is not a box inside the
+// page, that is tiny, or that is nearly the whole page, which is a sign that the model gave up, is left out.
+func figuresOfRegions(page int, drawn image.Image, regions []Region) []Figure {
+	scale := figureDPI / 72.0
+	width, height := float64(drawn.Bounds().Dx())/scale, float64(drawn.Bounds().Dy())/scale
+
+	var figures []Figure
+	for _, region := range regions {
+		left, top := math.Max(0, region.Left-regionPadding), math.Max(0, region.Top-regionPadding)
+		right, bottom := math.Min(1, region.Right+regionPadding), math.Min(1, region.Bottom+regionPadding)
+		area := (right - left) * (bottom - top)
+		if right <= left || bottom <= top || area < smallestRegion || area > largestRegion {
+			continue
+		}
+		box := [4]float64{left * width, (1 - bottom) * height, right * width, (1 - top) * height}
+		crop, err := cropFigure(drawn, box)
+		if err != nil {
+			continue
+		}
+		figures = append(figures, Figure{
+			Page: page, PNG: crop, box: box, Label: strings.TrimSpace(region.Label),
+			Where: describePlace(box, 0, width, 0, height),
+		})
+	}
+	return figures
+}
+
+// pageSizes is the width and height in points of each page of the PDF, by page number from 1. A page whose size
+// cannot be read is missing.
+func pageSizes(pdf []byte) map[int][2]float64 {
+	dims, err := api.PageDims(bytes.NewReader(pdf), pdfConfig())
+	if err != nil {
+		return nil
+	}
+	sizes := make(map[int][2]float64, len(dims))
+	for index, dim := range dims {
+		sizes[index+1] = [2]float64{dim.Width, dim.Height}
+	}
+	return sizes
+}
+
+// withoutScannedPages takes the pictures out of the pages that are a scan: a picture that covers most of the page
+// means that the page is one picture, and anything else the layout calls a picture there, such as the stamp of the
+// scanning app, is not a figure either. It returns the scanned pages as well.
+func withoutScannedPages(elements []layoutElement, sizes map[int][2]float64) ([]layoutElement, []int) {
+	hasText := map[int]bool{}
+	for _, element := range elements {
+		if proseOf(element) != "" {
+			hasText[element.Page] = true
+		}
+	}
+
+	scannedPage := map[int]bool{}
+	for _, element := range elements {
+		size, known := sizes[element.Page]
+		if !known || !isPicture(element.Kind) {
+			continue
+		}
+		share := (element.Box[2] - element.Box[0]) * (element.Box[3] - element.Box[1]) / (size[0] * size[1])
+		if share >= scannedShare || (share >= scannedTextlessShare && !hasText[element.Page]) {
+			scannedPage[element.Page] = true
+		}
+	}
+	var kept []layoutElement
+	for _, element := range elements {
+		if !(scannedPage[element.Page] && isPicture(element.Kind)) {
+			kept = append(kept, element)
+		}
+	}
+	var pages []int
+	for page := range scannedPage {
+		pages = append(pages, page)
+	}
+	sort.Ints(pages)
+	return kept, pages
 }
 
 // layout runs OpenDataLoader over the PDF.
@@ -216,25 +386,24 @@ func scriptError(output []byte) string {
 }
 
 // drawPage draws one page of the PDF as a PNG.
-func (f *ODLFigureFinder) drawPage(ctx context.Context, pdfPath, dir string, page int) (image.Image, error) {
+func (f *ODLFigureFinder) drawPage(ctx context.Context, pdfPath, dir string, page int) (drawnPage, error) {
 	prefix := filepath.Join(dir, fmt.Sprintf("page-%d", page))
 	var stderr bytes.Buffer
 	command := exec.CommandContext(ctx, f.ppm, "-r", strconv.Itoa(figureDPI), "-png", "-singlefile",
 		"-f", strconv.Itoa(page), "-l", strconv.Itoa(page), pdfPath, prefix)
 	command.Stderr = &stderr
 	if err := command.Run(); err != nil {
-		return nil, fmt.Errorf("drawing page %d: %v: %s", page, err, strings.TrimSpace(stderr.String()))
+		return drawnPage{}, fmt.Errorf("drawing page %d: %v: %s", page, err, strings.TrimSpace(stderr.String()))
 	}
-	file, err := os.Open(prefix + ".png")
+	written, err := os.ReadFile(prefix + ".png")
 	if err != nil {
-		return nil, err
+		return drawnPage{}, err
 	}
-	defer file.Close()
-	drawn, err := png.Decode(file)
+	decoded, err := png.Decode(bytes.NewReader(written))
 	if err != nil {
-		return nil, fmt.Errorf("reading page %d: %w", page, err)
+		return drawnPage{}, fmt.Errorf("reading page %d: %w", page, err)
 	}
-	return drawn, nil
+	return drawnPage{png: written, image: decoded}, nil
 }
 
 // parseLayout reads OpenDataLoader's JSON, which nests its elements under "kids" and "list items".

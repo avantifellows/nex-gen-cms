@@ -33,6 +33,8 @@ const (
 	// defaultMaxOutputTokens leaves room for many problems in one reading (a problem takes a few hundred tokens). A
 	// model that writes less, such as Qwen3 VL with 8K, needs BEDROCK_MAX_OUTPUT_TOKENS.
 	defaultMaxOutputTokens = 32000
+	// locateMaxTokens is plenty for the few boxes of one page.
+	locateMaxTokens = 2000
 
 	// credentialsTimeout is how long the start of the server waits to find out whether there are AWS credentials.
 	credentialsTimeout = 5 * time.Second
@@ -271,4 +273,34 @@ func solveContent(questions []Question) []types.ContentBlock {
 		}
 	}
 	return content
+}
+
+// Locate asks the model where the figures are on the picture of a page, which is how the figures of a scanned page
+// are found, since the PDF itself holds nothing but a picture of the whole page.
+func (e *BedrockExtractor) Locate(ctx context.Context, page []byte) ([]Region, error) {
+	input := &bedrockruntime.ConverseInput{
+		ModelId: aws.String(e.modelID),
+		Messages: []types.Message{{
+			Role: types.ConversationRoleUser,
+			Content: []types.ContentBlock{
+				&types.ContentBlockMemberImage{Value: types.ImageBlock{
+					Format: types.ImageFormatPng,
+					Source: &types.ImageSourceMemberBytes{Value: page},
+				}},
+				&types.ContentBlockMemberText{Value: "Find the figures on this page."},
+			},
+		}},
+		InferenceConfig: &types.InferenceConfiguration{MaxTokens: aws.Int32(locateMaxTokens)},
+	}
+	instructions, err := e.answerFormat(input, locateSchema(), locateSystemPrompt)
+	if err != nil {
+		return nil, fmt.Errorf("building the request: %w", err)
+	}
+	input.System = []types.SystemContentBlock{&types.SystemContentBlockMemberText{Value: instructions}}
+
+	text, err := e.send(ctx, input)
+	if err != nil {
+		return nil, err
+	}
+	return parseRegions(text)
 }

@@ -382,3 +382,131 @@ func TestFiguresKeepOptionsApartThatLieAFewPointsApart(t *testing.T) {
 		t.Errorf("found %d figures, want the 4 options: %+v", len(figures), figures)
 	}
 }
+
+// A scanned page is one picture the size of the page. It is not a figure, and neither is the scanning app's stamp
+// on it, but the page is remembered as scanned so that the model can look for the figures on it.
+func TestScannedPagesAreFoundAndTheirPicturesLeftOut(t *testing.T) {
+	elements := []layoutElement{
+		picture(1, [4]float64{0, 25, 595, 842}),    // the scan
+		picture(1, [4]float64{385, 10, 538, 27}),   // its stamp
+		picture(2, [4]float64{100, 300, 300, 400}), // a real figure on a page of text
+		prose(2, 700, "Q1."),
+	}
+	sizes := map[int][2]float64{1: {595, 842}, 2: {595, 842}}
+
+	kept, scanned := withoutScannedPages(elements, sizes)
+
+	if len(scanned) != 1 || scanned[0] != 1 {
+		t.Errorf("scanned pages = %v, want [1]", scanned)
+	}
+	if figures := figuresOf(kept); len(figures) != 1 || figures[0].Page != 2 {
+		t.Errorf("only the figure of page 2 should be left: %+v", figures)
+	}
+	// with no page sizes nothing is taken for a scan
+	if _, scanned := withoutScannedPages(elements, nil); len(scanned) != 0 {
+		t.Errorf("scanned pages without sizes = %v", scanned)
+	}
+}
+
+func TestFiguresOfRegionsCutsWhatTheModelLocated(t *testing.T) {
+	scale := figureDPI / 72.0
+	page := image.NewRGBA(image.Rect(0, 0, int(200*scale), int(100*scale)))
+	draw.Draw(page, page.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)
+
+	figures := figuresOfRegions(4, page, []Region{
+		{Label: "question 2: a circuit", Left: 0.1, Top: 0.2, Right: 0.5, Bottom: 0.6},
+		{Label: "the whole page", Left: 0, Top: 0, Right: 1, Bottom: 1},
+		{Label: "a speck", Left: 0.5, Top: 0.5, Right: 0.51, Bottom: 0.51},
+		{Label: "upside down", Left: 0.6, Top: 0.6, Right: 0.5, Bottom: 0.5},
+	})
+
+	if len(figures) != 1 {
+		t.Fatalf("only the first region is a figure: %+v", figures)
+	}
+	figure := figures[0]
+	if figure.Page != 4 || figure.Label != "question 2: a circuit" || len(figure.PNG) == 0 {
+		t.Errorf("figure = %+v", figure)
+	}
+	// 0.1..0.5 of 200 points across, with the padding on each side
+	if figure.box[0] > 20 || figure.box[2] < 100 || figure.box[2] > 105 {
+		t.Errorf("box = %v", figure.box)
+	}
+	// measured from the top in the page, from the bottom in points: 0.2..0.6 down is 40..80 up of 100
+	if figure.box[1] > 40 || figure.box[3] < 80 || figure.box[3] > 85 {
+		t.Errorf("box = %v", figure.box)
+	}
+}
+
+func TestParseRegionsKeepsOnlyBoxesThatMakeSense(t *testing.T) {
+	regions, err := parseRegions("```json\n" + `{"figures":[
+		{"label":"ok","box":[100,200,500,600]},
+		{"label":"three numbers","box":[1,2,3]},
+		{"label":"outside","box":[0,0,1200,500]},
+		{"label":"backwards","box":[500,200,100,600]}]}` + "\n```")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(regions) != 1 || regions[0].Label != "ok" || regions[0].Left != 0.1 || regions[0].Bottom != 0.6 {
+		t.Errorf("regions = %+v", regions)
+	}
+	if _, err := parseRegions("not json"); err == nil {
+		t.Errorf("an answer that is not JSON is an error")
+	}
+}
+
+func TestLocateSendsThePageAndReadsTheBoxes(t *testing.T) {
+	extractor, sent := extractorReturning(t, replyWith(t, "stop", `{"figures":[{"label":"question 1","box":[10,20,300,400]}]}`))
+
+	regions, err := extractor.Locate(context.Background(), []byte("page"))
+	if err != nil {
+		t.Fatalf("locate: %v", err)
+	}
+
+	if len(regions) != 1 || regions[0].Label != "question 1" || regions[0].Right != 0.3 {
+		t.Errorf("regions = %+v", regions)
+	}
+	if !strings.Contains(sent.body, "find its figures") {
+		t.Errorf("the instructions were not sent: %s", sent.body)
+	}
+	content := sent.input.Messages[0].Content
+	imageBlock, ok := content[0].(*types.ContentBlockMemberImage)
+	if !ok || string(imageBlock.Value.Source.(*types.ImageSourceMemberBytes).Value) != "page" {
+		t.Errorf("the page picture was not sent: %+v", content)
+	}
+}
+
+func TestPromptSaysWhatAFigureOnAScannedPageIs(t *testing.T) {
+	prompt := userPrompt(testTaxonomy, Scope{FirstPage: 1, OwnPages: 1, Figures: []Figure{
+		{Number: 2, Page: 1, Where: "in the middle, on the left", Label: "question 2: a square and a circle"},
+	}})
+	if !strings.Contains(prompt, "[[figure 2]]: page 1, in the middle, on the left; question 2: a square and a circle") {
+		t.Errorf("prompt = %s", prompt)
+	}
+}
+
+// A page with text is a scan only when one picture covers nearly all of it; a page without any text is one from a
+// smaller share, for a scan that is cropped. A diagram that covers more than half of a page of text, but not nearly all of it, is not a scan.
+func TestAPageIsScannedByHowMuchOfItIsOnePictureAndWhetherItHasText(t *testing.T) {
+	size := map[int][2]float64{1: {600, 800}}
+	text := prose(1, 700, "A question.")
+	for name, test := range map[string]struct {
+		picture layoutElement
+		text    bool
+		want    bool
+	}{
+		"nearly the whole page, with recognised text":                    {picture(1, [4]float64{0, 20, 600, 790}), true, true},
+		"nearly the whole page, no text":                                 {picture(1, [4]float64{0, 20, 600, 790}), false, true},
+		"cropped scan, no text":                                          {picture(1, [4]float64{50, 100, 550, 700}), false, true},
+		"diagram covering 60% or more of a page that has text":           {picture(1, [4]float64{50, 100, 550, 700}), true, false},
+		"diagram covering 90% of a page that has text, taken for a scan": {picture(1, [4]float64{10, 20, 590, 780}), true, true},
+		"a figure of a third of the page":                                {picture(1, [4]float64{100, 300, 500, 500}), false, false},
+	} {
+		elements := []layoutElement{test.picture}
+		if test.text {
+			elements = append(elements, text)
+		}
+		if _, scanned := withoutScannedPages(elements, size); (len(scanned) == 1) != test.want {
+			t.Errorf("%s: scanned pages = %v, want scanned %v", name, scanned, test.want)
+		}
+	}
+}
