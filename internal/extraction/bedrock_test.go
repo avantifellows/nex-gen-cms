@@ -647,7 +647,10 @@ func TestSchemaFieldOrderPutsTheWorkingBeforeTheAnswers(t *testing.T) {
 // new problem. The prompts must say that none of them is one.
 func TestPromptsSayThatAnswersAndSolutionsAreNotProblems(t *testing.T) {
 	for _, want := range []string{"Answer keys", "Never turn an answer, a solution or an explanation into a problem", "return an empty list of problems",
-		"answer_key", "Never work out an answer yourself"} {
+		"answer_key", "Never work out an answer yourself",
+		"An entry of a solutions section is never a problem, even when its working is only a picture",
+		"is still the solution", "never leave \"solution\" empty because the working is drawn",
+		"never describe it in words"} {
 		if !strings.Contains(systemPrompt, want) {
 			t.Errorf("the system prompt is missing %q", want)
 		}

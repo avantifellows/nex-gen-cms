@@ -8,6 +8,7 @@ import (
 	"image/color"
 	"image/draw"
 	"image/png"
+	"slices"
 	"strings"
 	"testing"
 
@@ -508,5 +509,25 @@ func TestAPageIsScannedByHowMuchOfItIsOnePictureAndWhetherItHasText(t *testing.T
 		if _, scanned := withoutScannedPages(elements, size); (len(scanned) == 1) != test.want {
 			t.Errorf("%s: scanned pages = %v, want scanned %v", name, scanned, test.want)
 		}
+	}
+}
+
+// A solutions section can give a problem's working only as a picture. The entry of the key then carries the figure's
+// marker as its solution, and the problem that gets the answer shows the picture as its solution.
+func TestASolutionThatIsOnlyAFigureReachesTheProblem(t *testing.T) {
+	problems := []Extracted{problemRead(t, "6")}
+	key := []KeyEntry{{Number: 6, Answers: []string{"(2)"}, Solution: "[[figure 7]]"}}
+
+	got, rejected := applyKey(problems, nil, key, testTaxonomy)
+	if len(got) != 1 || len(rejected) != 0 || !slices.Equal(answersOf(got[0]), []string{"2"}) {
+		t.Fatalf("the problem should get the answer: %+v %+v", got, rejected)
+	}
+	if !strings.Contains(solutionOf(got[0]), "[[figure 7]]") {
+		t.Fatalf("the solution should hold the marker until the figures are attached: %q", solutionOf(got[0]))
+	}
+
+	attachFigures(got, map[int]Figure{7: {Number: 7, Page: 7, PNG: []byte("png"), box: [4]float64{0, 0, 100, 50}}})
+	if solution := solutionOf(got[0]); !strings.Contains(solution, "<img ") || strings.Contains(solution, "[[") {
+		t.Errorf("the solution should be the picture: %q", solution)
 	}
 }
