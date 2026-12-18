@@ -14,7 +14,7 @@ edges:
     condition: when understanding how to use a technology in this codebase
   - target: context/setup.md
     condition: when installing toolchains or building CSS
-last_updated: 2026-10-05
+last_updated: 2026-12-18
 ---
 
 # Stack
@@ -38,6 +38,9 @@ last_updated: 2026-10-05
   the `storage.PdfStore` type in `internal/storage/pdf_store.go`. Credentials via the default chain
   (IAM instance profile on EC2, local AWS config/env locally); no SDK dependency if `AWS_S3_BUCKET`
   is unset.
+- **`github.com/aws/aws-sdk-go-v2/service/bedrockruntime`** — `Converse` calls that read bulk-uploaded PDFs
+  (`internal/extraction/bedrock.go`). **`github.com/pdfcpu/pdfcpu`** — splits PDFs into chunks. Figure cropping
+  shells out to Python `opendataloader-pdf` (Java 11+) and `pdftoppm`; both optional.
 - **`github.com/coreos/go-oidc/v3`** + **`golang.org/x/oauth2`** — Google OIDC login + token verify.
 - **`github.com/golang-jwt/jwt/v5`** — signs/verifies the `cms_session` cookie (HS256, `SESSION_SECRET`).
 - **`github.com/lib/pq`** — Postgres driver for the auth queries (raw parameterized SQL, no ORM).

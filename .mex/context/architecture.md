@@ -20,7 +20,7 @@ edges:
     condition: when you need how the running server sits behind NGINX/EC2
   - target: patterns/debug-htmx-rendering.md
     condition: when an HTMX route in this request flow returns blank/500/redirect or doesn't swap
-last_updated: 2026-11-09
+last_updated: 2026-12-18
 ---
 
 # Architecture
@@ -74,6 +74,15 @@ all content data (chapters/topics/tests/problems/…) comes from the db-service 
   backing the PDF cache. `NewPdfStore` returns `nil` (not an error) when `AWS_S3_BUCKET` is unset, so
   local dev without AWS credentials still works — PDFs are just always regenerated in that case.
 
+- **`internal/extraction`** — reads a PDF of problems for the Bulk Upload screen. `Jobs` (`job.go`) runs a PDF in
+  the background as 2-page chunks (+1 page lookahead), drops repeats across chunks, applies answer keys
+  (`answers.go`) and solves only unanswered problems; `BedrockExtractor` (`bedrock.go`, `prompt.go`) talks to
+  Amazon Bedrock `Converse` (`BEDROCK_*` env vars, default model `in.anthropic.claude-haiku-5-5`, region
+  `AWS_REGION`); `validate.go` rejects or flags bad problems; `figures.go` crops figures (`ODLFigureFinder`,
+  needs Python + `opendataloader-pdf`, Java, `pdftoppm`; `scripts/odl_extract.py`) and uses the model to locate
+  figures on scanned pages; `subtype.go` lists which types a problem can be switched to. Handlers:
+  `problem_bulk_upload_handler.go` (upload, progress, result) and `problem_bulk_save_handler.go` (save).
+  `NewBedrockExtractor` returns nil when there are no AWS credentials; the screen then says PDF reading is not set up.
 - **Problem scope** — a problem has a required `chapter_id` and optional `topic_ids` (`models.Problem`;
   topics may belong to other chapters). `ProblemsHandler` lists by chapter (`chapterProblemsQuery`, topic as
   an optional filter for the question bank) for the chapter's Problems tab (`/api/chapter/problems`, all
@@ -97,6 +106,8 @@ all content data (chapters/topics/tests/problems/…) comes from the db-service 
 - Object storage — an S3 bucket (`terraform/s3.tf`, `AWS_S3_BUCKET`) caches generated test PDFs; the EC2
   instance reaches it via an IAM instance profile (no static AWS keys). Optional: unset locally disables
   caching without breaking PDF generation. See `patterns/generate-pdf.md`.
+- LLM — Amazon Bedrock (`bedrock:InvokeModel`, granted to the instance role in `terraform/iam.tf`) reads the
+  bulk-uploaded PDFs.
 - Frontend CDNs — HTMX, MathJax, MathLive, Font Awesome, loaded in `web/html/home.html`.
 
 ## What Does NOT Exist Here
@@ -105,6 +116,7 @@ all content data (chapters/topics/tests/problems/…) comes from the db-service 
   db-service's responsibility. Postgres here is for auth users only.
 - **No SPA / client-side framework** — server-rendered `html/template` + HTMX only. No React/Vue, no JSON API for the UI.
 - **No second HTTP router** — standard library `net/http` ServeMux only.
+- **No persistent job queue** — the bulk-upload reader is an in-memory `Jobs` map polled by the browser.
 - **No job queue or scheduler** — `TestsHandler.cachePdf` fires a single detached goroutine
   (`context.WithoutCancel`) per PDF upload; there's no retry, worker pool, or background-job framework.
 - **No general file/object storage** — problem images are still inlined into HTML (base64) by the editor.

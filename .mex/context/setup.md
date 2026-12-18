@@ -17,7 +17,7 @@ edges:
     condition: when PDF generation fails locally (Chrome / chromedp)
   - target: context/deployment.md
     condition: when mapping local env/setup to how it runs on staging/prod
-last_updated: 2026-10-05
+last_updated: 2026-12-18
 ---
 
 # Setup
@@ -62,6 +62,12 @@ Optional:
 - `AWS_S3_BUCKET` / `AWS_REGION` — enables the S3-backed test-PDF cache (`storage.PdfStore`). Leave
   `AWS_S3_BUCKET` unset for local dev with no AWS credentials — PDFs still generate, just always
   regenerated instead of cached. See `patterns/generate-pdf.md`.
+
+- `BEDROCK_MODEL_ID`, `BEDROCK_MAX_OUTPUT_TOKENS`, `BEDROCK_PDF_CITATIONS`, `BEDROCK_STRUCTURED_OUTPUT` — tune
+  how the Bulk Upload screen reads PDFs (see `.env.example`). It uses the machine's AWS credentials in
+  `AWS_REGION` (`aws configure` / `AWS_PROFILE` locally); without them the screen says PDF reading is not set up.
+- Figure cropping for bulk upload needs Python + `pip install opendataloader-pdf`, Java 11+ and `pdftoppm`
+  (poppler); without them figures are only described in words.
 
 > Removed: `CMS_USERNAME` / `CMS_PASSWORD` (old basic auth) are no longer used — see `context/decisions.md`.
 

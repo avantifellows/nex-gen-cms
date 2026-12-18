@@ -20,7 +20,7 @@ edges:
     condition: when the change relates to the generated-CSS / build-at-deploy decision
   - target: context/architecture.md
     condition: when you need how the running server is structured behind NGINX
-last_updated: 2026-10-05
+last_updated: 2026-12-18
 ---
 
 # Deployment & Infrastructure
@@ -57,6 +57,11 @@ shipped by GitHub Actions. Authoritative detail lives in `terraform/` and `.gith
 - `bootstrap.sh` — one-time creation of the S3 **state** bucket + DynamoDB table (unrelated to the PDF
   cache bucket, which Terraform creates/manages directly via `s3.tf`). `outputs.tf` — IPs,
   `application_url`, `test_pdfs_bucket_name`, etc.
+
+- `iam.tf` also grants the instance role `bedrock:InvokeModel` (foundation models in any region + this
+  account's inference profiles) for the Bulk Upload PDF reading. `user-data.sh` installs Java, poppler and
+  `opendataloader-pdf` for figure cropping (failure there never stops the boot) and gives
+  `/chapter/bulk-upload` an NGINX `client_max_body_size 25m` (PDFs up to 20 MB).
 
 ## CI/CD (`.github/workflows/`)
 

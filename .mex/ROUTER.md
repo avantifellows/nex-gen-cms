@@ -18,7 +18,7 @@ edges:
     condition: when working on login, sessions, roles, route guards, or the Postgres user store
   - target: context/deployment.md
     condition: when deploying, changing AWS/Terraform infra, CI/CD, or release operations
-last_updated: 2026-11-09
+last_updated: 2026-12-18
 ---
 
 # Session Bootstrap
@@ -66,6 +66,18 @@ Then read this file fully before doing anything else in this session.
   selected `curriculum_id` to db-service, so a chapter shared by several curricula only lists problems of the
   selected curriculum. Concepts still belong to topics only (topic screen
   Concepts tab). The topic screen has no Problems tab, and the legacy single `Problem.TopicID` is gone.
+- **Bulk upload of problems from a PDF** (chapter Problems tab -> Add New Problem -> Bulk Upload): the PDF goes to
+  `internal/extraction`, which splits it into 2-page chunks and reads them in a background `Jobs` entry (in memory,
+  polled every 5s) with Amazon Bedrock (Claude Haiku 5.5 via the India inference profile; credentials from the
+  AWS default chain, none = the screen says it is not set up). Printed answer keys are applied, the model solves
+  only unanswered problems, figures are cropped out of the pages (OpenDataLoader + `pdftoppm`; optional). The
+  result screen lets the user fix each problem's type, then `/chapter/bulk-upload/save` sends them in one
+  db-service `resources/problems/batch` call, tagged "needs verification" (duplicates found with
+  `problems/similar-search` are skipped). See `context/architecture.md`.
+- Review Comments box on the edit problem screen (`type_params.review_comments`): a non-empty comment puts the
+  locked tag "needs production intervention" on the problem (client-side, `input_tags.html`); the chapter
+  Problems tab has "Needs verification only" and "Needs production intervention only" filters (client-side, row
+  `data-*` values) and a badge for each tag.
 - Question paper / answer sheet / combined PDF generation via headless Chrome (chromedp + MathJax).
 - Admin user management (`/admin/users`), move/copy of resources & problems.
 - Generated test PDFs are cached in S3 by content hash (`TestsHandler.DownloadPdf` + the `storage.PdfStore`
@@ -78,7 +90,9 @@ Then read this file fully before doing anything else in this session.
 **Not yet built / partial:**
 - Sorting is inconsistent: chapters/topics are server-managed, tests are client-managed (sessionStorage) — not unified.
 - E2E coverage is thin (only a few specs); most flows are untested.
-- No job queue/scheduler, no general file/object storage (problem images are still inlined as base64) —
+- Failed saves of a bulk upload cannot be retried on the screen (upload again); the reading job lives in
+  process memory, so a server restart loses unsaved results.
+- No job queue/scheduler (the bulk-upload reader is an in-memory goroutine job, no persistence), no general file/object storage (problem images are still inlined as base64) —
   S3 is used narrowly for the PDF cache only. No cache beyond in-process `go-cache` for content data.
 
 **Known issues:**
