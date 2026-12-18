@@ -27,10 +27,16 @@
             <option value="" selected>All Topics</option>
         </select>
 
-        <label class="inline-flex items-center gap-2 text-sm text-ink-secondary ml-auto cursor-pointer">
-            <input type="checkbox" id="problems-needs-verification" name="needs-verification" class="accent-accent">
-            Needs verification only
-        </label>
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-2 ml-auto">
+            <label class="inline-flex items-center gap-2 text-sm text-ink-secondary cursor-pointer">
+                <input type="checkbox" id="problems-needs-verification" name="needs-verification" class="accent-accent">
+                Needs verification only
+            </label>
+            <label class="inline-flex items-center gap-2 text-sm text-ink-secondary cursor-pointer">
+                <input type="checkbox" id="problems-needs-production-intervention" name="needs-production-intervention" class="accent-accent">
+                Needs production intervention only
+            </label>
+        </div>
 
     </div>
 
@@ -160,7 +166,8 @@
         skill: document.getElementById("problems-skill-filter"),
         from: document.getElementById("problems-start-date"),
         to: document.getElementById("problems-end-date"),
-        needsVerification: document.getElementById("problems-needs-verification")
+        needsVerification: document.getElementById("problems-needs-verification"),
+        needsProductionIntervention: document.getElementById("problems-needs-production-intervention")
     };
 
     var getRows = () => tbody.querySelectorAll('tr[data-topic-ids]');
@@ -178,7 +185,8 @@
             && (!filters.skill || hasId(row.dataset.skillIds, filters.skill))
             && (!filters.from || (created && created >= filters.from))
             && (!filters.to || (created && created <= filters.to))
-            && (!filters.needsVerification || row.dataset.needsVerification === 'true');
+            && (!filters.needsVerification || row.dataset.needsVerification === 'true')
+            && (!filters.needsProductionIntervention || row.dataset.needsProductionIntervention === 'true');
     }
 
     // Only the rows that pass the filters stay visible. A hidden row is unchecked, so that Move Problems can

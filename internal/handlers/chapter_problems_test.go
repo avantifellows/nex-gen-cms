@@ -438,3 +438,65 @@ func TestChapterProblemsToolbarOrder(t *testing.T) {
 		t.Errorf("expected the add button, then the move button, then the topic filter")
 	}
 }
+
+// The tag that the Review Comments box sets is shown on the row and can be filtered on, like "needs verification".
+func TestChapterProblemRowCarriesTheProductionInterventionTag(t *testing.T) {
+	tmpl := template.Must(template.ParseFiles("../../web/html/chapter_problem_row.html"))
+	problems := []*models.Problem{
+		{ID: 1, Code: "P1", TagNames: []string{"needs production intervention"}, LangVersions: []models.LangVersion{{LangCode: "en"}}},
+		{ID: 2, Code: "P2", TagNames: []string{"needs verification"}, LangVersions: []models.LangVersion{{LangCode: "en"}}},
+		{ID: 3, Code: "P3", TagNames: []string{"needs verification", "needs production intervention"}, LangVersions: []models.LangVersion{{LangCode: "en"}}},
+		{ID: 4, Code: "P4", LangVersions: []models.LangVersion{{LangCode: "en"}}},
+	}
+
+	var out bytes.Buffer
+	if err := tmpl.Execute(&out, problems); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	rows := strings.Split(out.String(), "<tr ")[1:]
+	if len(rows) != 4 {
+		t.Fatalf("got %d rows", len(rows))
+	}
+
+	for i, want := range []struct{ verification, production bool }{{false, true}, {true, false}, {true, true}, {false, false}} {
+		row := rows[i]
+		if got := strings.Contains(row, `data-needs-production-intervention="true"`); got != want.production {
+			t.Errorf("row %d: production intervention attribute = %v, want %v", i+1, got, want.production)
+		}
+		if got := strings.Contains(row, `data-needs-verification="true"`); got != want.verification {
+			t.Errorf("row %d: verification attribute = %v, want %v", i+1, got, want.verification)
+		}
+		if got := strings.Contains(row, ">needs production intervention</span>"); got != want.production {
+			t.Errorf("row %d: production intervention badge = %v, want %v", i+1, got, want.production)
+		}
+		if got := strings.Contains(row, ">needs verification</span>"); got != want.verification {
+			t.Errorf("row %d: verification badge = %v, want %v", i+1, got, want.verification)
+		}
+	}
+}
+
+func TestChapterProblemsTemplateFiltersOnTheProductionInterventionTag(t *testing.T) {
+	tmpl := template.Must(template.ParseFiles("../../web/html/chapter_problems.html", "../../web/html/problem_type_options.html"))
+	var out bytes.Buffer
+	if err := tmpl.Execute(&out, "12"); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	html := out.String()
+
+	for _, want := range []string{
+		`id="problems-needs-production-intervention"`, "Needs production intervention only",
+		`needsProductionIntervention: document.getElementById("problems-needs-production-intervention")`,
+		`(!filters.needsProductionIntervention || row.dataset.needsProductionIntervention === 'true')`,
+		// the checkbox goes through the same filter list as the others, so it is kept for Back and applied on change
+		`Object.values(filterEls).forEach(el => el.addEventListener('change', applyFilters));`,
+		`if (el.type === 'checkbox') el.checked = !!saved[name];`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("rendered tab is missing %q", want)
+		}
+	}
+	// both checkboxes are still there, side by side
+	if !strings.Contains(html, `id="problems-needs-verification"`) {
+		t.Errorf("the needs verification filter is gone")
+	}
+}

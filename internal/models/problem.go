@@ -102,6 +102,12 @@ func (p *Problem) NeedsVerification() bool {
 	return slices.Contains(p.TagNames, constants.TagNeedsVerification)
 }
 
+// NeedsProductionIntervention reports whether the problem carries the "needs production intervention" tag, which the
+// Review Comments box on the edit screen sets. TagNames must already be filled in by the handler.
+func (p *Problem) NeedsProductionIntervention() bool {
+	return slices.Contains(p.TagNames, constants.TagNeedsProductionIntervention)
+}
+
 func (p Problem) DisplayDifficulty() int8 {
 	switch p.DifficultyLevel {
 	case "hard":
