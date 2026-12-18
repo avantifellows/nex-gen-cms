@@ -48,6 +48,8 @@ type LangVersion struct {
 
 type ProbTypeParams struct {
 	TestIds []int `json:"test_ids"`
+	// ReviewComments is what a reviewer wrote on the edit screen about what is wrong with the problem.
+	ReviewComments string `json:"review_comments,omitempty"`
 }
 
 type ProbMetaData struct {

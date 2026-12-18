@@ -60,7 +60,8 @@
             autocompleteDiv.id = acId;
             input.setAttribute('hx-target', '#' + acId);
 
-            const state = { tags, container, input, autocompleteDiv, root };
+            // locked tags have no remove button, survive Backspace and cannot be typed in; only code changes them, with setTag
+            const state = { tags, container, input, autocompleteDiv, root, locked: new Set() };
             tagSectionState.set(root, state);
 
             function hideSuggestions() {
@@ -72,6 +73,12 @@
                 state.tags.forEach(tag => {
                     const chip = document.createElement('span');
                     chip.className = 'chip bg-brand-blue-bg text-accent-hover text-sm px-2 py-1 rounded-full flex items-center gap-1';
+                    if (state.locked.has(tag)) {
+                        chip.title = 'This tag is set by the Review Comments box';
+                        chip.textContent = tag;
+                        container.insertBefore(chip, input);
+                        return;
+                    }
                     chip.innerHTML = `
                         ${tag}
                         <button type="button" class="ml-1 text-accent-hover hover:text-accent-hover font-bold">&times;</button>
@@ -87,7 +94,7 @@
             function addTag(tag) {
                 hideSuggestions();
                 const t = trimTagValue(tag);
-                if (t && !state.tags.includes(t)) {
+                if (t && !state.tags.includes(t) && !state.locked.has(t)) {
                     state.tags.push(t);
                     renderTags();
                 }
@@ -95,6 +102,22 @@
             }
 
             state.addTag = addTag;
+
+            // Locks a tag against removal by hand, or lets it go again.
+            state.setLocked = function (tag, locked) {
+                const t = trimTagValue(tag);
+                if (!t || state.locked.has(t) === locked) return;
+                locked ? state.locked.add(t) : state.locked.delete(t);
+                renderTags();
+            };
+
+            // Puts a tag on or takes it off from outside the tags box, as the Review Comments box does.
+            state.setTag = function (tag, present) {
+                const t = trimTagValue(tag);
+                if (!t || state.tags.includes(t) === present) return;
+                state.tags = present ? [...state.tags, t] : state.tags.filter(existing => existing !== t);
+                renderTags();
+            };
 
             ensureTagsAutocompleteDocClick();
             container.addEventListener('click', () => input.focus());
@@ -104,8 +127,10 @@
                     e.preventDefault();
                     addTag(input.value);
                 } else if (e.key === 'Backspace' && input.value === '') {
-                    state.tags.pop();
-                    renderTags();
+                    if (!state.locked.has(state.tags[state.tags.length - 1])) {
+                        state.tags.pop();
+                        renderTags();
+                    }
                     hideSuggestions();
                 } else if (e.key === 'Escape') {
                     hideSuggestions();
@@ -124,6 +149,20 @@
         window.getTagsForSection = function (root) {
             const st = root && tagSectionState.get(root);
             return st ? [...st.tags] : [];
+        };
+    }
+
+    if (!window.setTagForSection) {
+        window.setTagForSection = function (root, tag, present) {
+            const st = root && tagSectionState.get(root);
+            if (st && st.setTag) st.setTag(tag, present);
+        };
+    }
+
+    if (!window.setTagLockForSection) {
+        window.setTagLockForSection = function (root, tag, locked) {
+            const st = root && tagSectionState.get(root);
+            if (st && st.setLocked) st.setLocked(tag, locked);
         };
     }
 
