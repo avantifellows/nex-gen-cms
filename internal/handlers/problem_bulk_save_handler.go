@@ -7,16 +7,20 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/avantifellows/nex-gen-cms/internal/constants"
 	"github.com/avantifellows/nex-gen-cms/internal/dto"
 	"github.com/avantifellows/nex-gen-cms/internal/extraction"
 	"github.com/avantifellows/nex-gen-cms/internal/models"
+	remote_repo "github.com/avantifellows/nex-gen-cms/internal/repositories/remote"
 	"github.com/avantifellows/nex-gen-cms/internal/views"
 	"github.com/avantifellows/nex-gen-cms/utils"
 )
 
 const bulkUploadSavedTemplate = "bulk_upload_saved.html"
+const bulkUploadSaveProgressTemplate = "bulk_upload_save_progress.html"
 
 // bulkUploadSaved is what the screen shows once the problems that were read have been saved.
 type bulkUploadSaved struct {
@@ -54,8 +58,9 @@ type bulkProblemPayload struct {
 	Tags             []string                 `json:"tags"`
 }
 
-// SaveBulkUploadProblems saves the problems read from the PDF, each tagged as needing verification, and answers with
-// the HTML fragment that says how many were saved. A problem the curriculum already has is left out and named.
+// SaveBulkUploadProblems starts saving the problems read from the PDF, each tagged as needing verification, and answers
+// at once with a progress bar that the page keeps asking about (BulkUploadSaveProgress). A big PDF has hundreds of
+// problems to check and store, which takes longer than a request may, so the saving goes on in the background.
 func (h *ProblemsHandler) SaveBulkUploadProblems(responseWriter http.ResponseWriter, request *http.Request) {
 	if request.Method != http.MethodPost {
 		responseWriter.Header().Set("Allow", http.MethodPost)
@@ -97,66 +102,218 @@ func (h *ProblemsHandler) SaveBulkUploadProblems(responseWriter http.ResponseWri
 		writeBulkUploadError(responseWriter, http.StatusConflict, "The PDF has not been read yet.")
 		return
 	}
-	defer h.jobs.EndSave(jobID)
 
-	// the curriculum's duplicates are found one problem at a time, and what is left goes to db-service in one request
+	// the types chosen on the screen, by the number of the problem, are read before the request ends
+	chosen := make(map[int]string, len(snapshot.Problems))
+	for index := range snapshot.Problems {
+		if subtype := request.Form.Get(fmt.Sprintf("subtype-%d", index+1)); subtype != "" {
+			chosen[index+1] = subtype
+		}
+	}
+	target := bulkSaveTarget{ChapterID: chapterID, CurriculumID: curriculumID, GradeID: gradeID, SubjectID: subjectID}
+	go h.runBulkSave(jobID, snapshot.Problems, chosen, target)
+
+	views.ExecuteTemplate(bulkUploadSaveProgressTemplate, responseWriter, bulkUploadSaveProgress{ID: jobID}, nil)
+}
+
+// bulkSaveTarget is where the problems are saved: the chapter, and the curriculum, grade and subject of the screen.
+type bulkSaveTarget struct {
+	ChapterID    int16
+	CurriculumID int16
+	GradeID      int8
+	SubjectID    int8
+}
+
+// bulkUploadSaveProgress is what the screen shows while the problems are being saved.
+type bulkUploadSaveProgress struct {
+	ID      string
+	Stage   string // "checking" or "saving"; empty before the first of them reports
+	Done    int
+	Total   int
+	Percent int
+}
+
+// BulkUploadSaveProgress answers the page's question of how the saving has gone: with the progress bar again while it
+// goes on, and with what was saved once it is done, which stops the asking.
+func (h *ProblemsHandler) BulkUploadSaveProgress(responseWriter http.ResponseWriter, request *http.Request) {
+	if request.Method != http.MethodGet {
+		responseWriter.Header().Set("Allow", http.MethodGet)
+		http.Error(responseWriter, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if h.jobs == nil {
+		writeBulkUploadError(responseWriter, http.StatusServiceUnavailable,
+			"Reading PDFs is not set up on this server: it has no AWS credentials for Amazon Bedrock.")
+		return
+	}
+	jobID := request.URL.Query().Get("job")
+	snapshot, ok := h.jobs.Get(jobID, bulkUploadOwner(request))
+	if !ok {
+		writeBulkUploadError(responseWriter, http.StatusNotFound, "This upload is no longer available. Upload the PDF again.")
+		return
+	}
+	if snapshot.Saving {
+		progress := bulkUploadSaveProgress{ID: jobID, Stage: snapshot.SaveStage, Done: snapshot.SaveDone, Total: snapshot.SaveTotal}
+		if progress.Total > 0 {
+			progress.Percent = progress.Done * 100 / progress.Total
+		}
+		views.ExecuteTemplate(bulkUploadSaveProgressTemplate, responseWriter, progress, nil)
+		return
+	}
+	if outcome, ok := snapshot.SaveOutcome.(bulkUploadSaved); ok {
+		views.ExecuteTemplate(bulkUploadSavedTemplate, responseWriter, outcome, nil)
+		return
+	}
+	writeBulkUploadError(responseWriter, http.StatusNotFound, "Nothing is being saved. Press Save again.")
+}
+
+const (
+	// saveCheckWorkers is how many duplicate checks go to db-service at the same time.
+	saveCheckWorkers = 6
+	// saveBatchSize is how many problems go to db-service in one request, so that no request is long and one that
+	// fails takes only its own problems with it.
+	saveBatchSize = 25
+)
+
+// runBulkSave checks the problems for duplicates, a few at a time, and sends the rest to db-service in batches. It
+// ends the save with a bulkUploadSaved for the page to show, whatever happens, so that the page never waits for ever.
+func (h *ProblemsHandler) runBulkSave(jobID string, problems []extraction.Extracted, chosen map[int]string, target bulkSaveTarget) {
 	saved := bulkUploadSaved{}
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			log.Printf("bulk upload: saving job %s panicked: %v", jobID, recovered)
+		}
+		h.jobs.EndSave(jobID, saved)
+	}()
+
+	checked := h.checkForDuplicates(jobID, problems, chosen, target.CurriculumID)
+
 	var payloads []bulkProblemPayload
 	var numbers []int // the number in the result table of each payload
-	for index, extracted := range snapshot.Problems {
+	for index, check := range checked {
 		number := index + 1
-		// the type that was chosen on the screen, when it is not the one the model read
-		if chosen := request.Form.Get(fmt.Sprintf("subtype-%d", number)); chosen != "" {
-			changed, reason := extracted.WithSubtype(chosen)
-			if reason != "" {
-				saved.Failed = append(saved.Failed, bulkUploadSkipped{Number: number, Detail: reason})
-				continue
-			}
-			extracted = *changed
+		switch {
+		case check.reason != "":
+			saved.Failed = append(saved.Failed, bulkUploadSkipped{Number: number, Detail: check.reason})
+		case check.duplicate != "":
+			saved.Duplicates = append(saved.Duplicates, bulkUploadSkipped{Number: number, Detail: check.duplicate})
+		default:
+			payloads = append(payloads, newBulkProblemPayload(check.problem, target.ChapterID, target.CurriculumID, target.GradeID, target.SubjectID))
+			numbers = append(numbers, number)
 		}
-		duplicate, err := h.similarProblemCodes(extracted.Problem, curriculumID)
-		if err != nil {
-			log.Printf("bulk upload: checking problem %d for duplicates: %v", number, err)
-			saved.Failed = append(saved.Failed, bulkUploadSkipped{Number: number, Detail: "It could not be checked for duplicates."})
-			continue
-		}
-		if duplicate != "" {
-			saved.Duplicates = append(saved.Duplicates, bulkUploadSkipped{Number: number, Detail: duplicate})
-			continue
-		}
-		payloads = append(payloads, newBulkProblemPayload(extracted.Problem, chapterID, curriculumID, gradeID, subjectID))
-		numbers = append(numbers, number)
 	}
 
-	if len(payloads) > 0 {
-		var outcome struct {
-			Failed []struct {
-				Index int `json:"index"`
-			} `json:"failed"`
-		}
-		failedAt := map[int]bool{}
-		if err := h.problemsService.Post(batchProblemsEndPoint, bulkProblemsBatch{Problems: payloads}, &outcome); err != nil {
-			log.Printf("bulk upload: saving %d problems: %v", len(payloads), err)
-			for index := range payloads {
-				failedAt[index] = true
-			}
-		}
-		// db-service saves what it can and names the entries that failed by their place in the request
-		for _, failure := range outcome.Failed {
-			log.Printf("bulk upload: db-service could not save problem %d", numbers[min(max(failure.Index, 0), len(numbers)-1)])
-			failedAt[failure.Index] = true
-		}
-		for index, number := range numbers {
-			if failedAt[index] {
-				saved.Failed = append(saved.Failed, bulkUploadSkipped{Number: number, Detail: "It could not be saved right now."})
+	for start := 0; start < len(payloads); start += saveBatchSize {
+		h.jobs.SaveProgress(jobID, "saving", start, len(payloads))
+		end := min(start+saveBatchSize, len(payloads))
+		failed, detail := h.saveBatch(payloads[start:end])
+		for offset := range payloads[start:end] {
+			if reason, isFailed := failed[offset]; isFailed {
+				saved.Failed = append(saved.Failed, bulkUploadSkipped{Number: numbers[start+offset], Detail: firstNonEmpty(reason, detail)})
 			} else {
 				saved.Saved++
 			}
 		}
-		slices.SortFunc(saved.Failed, func(a, b bulkUploadSkipped) int { return a.Number - b.Number })
 	}
+	slices.SortFunc(saved.Failed, func(a, b bulkUploadSkipped) int { return a.Number - b.Number })
+}
 
-	views.ExecuteTemplate(bulkUploadSavedTemplate, responseWriter, saved, nil)
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+// saveBatch sends payloads to db-service in one request. It returns the places of the ones that were not saved, with
+// why, or an empty map when all were. db-service saves what it can and names the entries that failed by their place
+// in the request. When the request itself fails, every entry failed: certainly so when db-service answered with an
+// error, and possibly not so when there was no answer (the request timed out), since db-service may have stored them.
+func (h *ProblemsHandler) saveBatch(payloads []bulkProblemPayload) (failed map[int]string, detail string) {
+	var outcome struct {
+		Failed []struct {
+			Index int `json:"index"`
+		} `json:"failed"`
+	}
+	failed = map[int]string{}
+	if err := h.problemsService.Post(batchProblemsEndPoint, bulkProblemsBatch{Problems: payloads}, &outcome); err != nil {
+		log.Printf("bulk upload: saving %d problems: %v", len(payloads), err)
+		reason := "It could not be saved right now."
+		var answered *remote_repo.APIError
+		if !errors.As(err, &answered) {
+			reason = "It may have been saved: look in this chapter's problems before uploading it again."
+		}
+		for index := range payloads {
+			failed[index] = reason
+		}
+		return failed, ""
+	}
+	for _, failure := range outcome.Failed {
+		if failure.Index < 0 || failure.Index >= len(payloads) {
+			// an entry that is not in the request cannot be matched to a problem, so none can be told apart
+			log.Printf("bulk upload: db-service named a problem outside the request: %d of %d", failure.Index, len(payloads))
+			for index := range payloads {
+				failed[index] = "It could not be saved right now."
+			}
+			return failed, ""
+		}
+		failed[failure.Index] = "It could not be saved right now."
+	}
+	return failed, ""
+}
+
+// duplicateCheck is what is known of one problem before it is sent: the problem with the type chosen for it, or why it
+// cannot be saved, or the codes of the problems that it matches.
+type duplicateCheck struct {
+	problem   models.Problem
+	reason    string
+	duplicate string
+}
+
+// checkForDuplicates looks, a few problems at a time, for what the curriculum has already. The answer is in the order
+// of the problems.
+func (h *ProblemsHandler) checkForDuplicates(jobID string, problems []extraction.Extracted, chosen map[int]string, curriculumID int16) []duplicateCheck {
+	checks := make([]duplicateCheck, len(problems))
+	var done atomic.Int64
+	var wait sync.WaitGroup
+	slots := make(chan struct{}, saveCheckWorkers)
+	for index := range problems {
+		wait.Add(1)
+		slots <- struct{}{}
+		go func() {
+			defer wait.Done()
+			defer func() { <-slots }()
+			checks[index] = h.checkForDuplicate(problems[index], index+1, chosen[index+1], curriculumID)
+			h.jobs.SaveProgress(jobID, "checking", int(done.Add(1)), len(problems))
+		}()
+	}
+	wait.Wait()
+	return checks
+}
+
+func (h *ProblemsHandler) checkForDuplicate(extracted extraction.Extracted, number int, subtype string, curriculumID int16) (check duplicateCheck) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			log.Printf("bulk upload: checking problem %d panicked: %v", number, recovered)
+			check = duplicateCheck{reason: "It could not be checked for duplicates."}
+		}
+	}()
+	// the type that was chosen on the screen, when it is not the one the model read
+	if subtype != "" {
+		changed, reason := extracted.WithSubtype(subtype)
+		if reason != "" {
+			return duplicateCheck{reason: reason}
+		}
+		extracted = *changed
+	}
+	duplicate, err := h.similarProblemCodes(extracted.Problem, curriculumID)
+	if err != nil {
+		log.Printf("bulk upload: checking problem %d for duplicates: %v", number, err)
+		return duplicateCheck{reason: "It could not be checked for duplicates."}
+	}
+	return duplicateCheck{problem: extracted.Problem, duplicate: duplicate}
 }
 
 // newBulkProblemPayload is the problem read from the PDF, placed in the chapter that was chosen and tagged for a

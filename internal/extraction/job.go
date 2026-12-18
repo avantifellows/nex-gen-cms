@@ -66,6 +66,14 @@ type Snapshot struct {
 	SolveTotal int
 	SolveDone  int
 	Finished   bool
+	// Saving is true while the problems are being saved, SaveStage says what part of that is going on, and
+	// SaveDone of SaveTotal how far it has got. SaveOutcome is what the last save ended with, as the saver gave it to
+	// EndSave, and is nil until a save has ended.
+	Saving      bool
+	SaveStage   string
+	SaveTotal   int
+	SaveDone    int
+	SaveOutcome any
 	// Err is set when the PDF could not be cut into chunks, so that no chunk was read at all.
 	Err      error
 	Problems []Extracted // set when Finished: the problems of all chunks that were read, in page order
@@ -146,6 +154,10 @@ type job struct {
 	solveDone  int
 	finished   bool
 	saving     bool
+	saveStage  string
+	saveTotal  int
+	saveDone   int
+	saveResult any
 	err        error
 	problems   []Extracted
 	rejected   []Rejected
@@ -192,7 +204,9 @@ func (j *Jobs) Get(id, owner string) (*Snapshot, bool) {
 		ID: found.id, Info: found.info, TotalPages: found.totalPages,
 		Chunks: append([]ChunkStatus(nil), found.chunks...), Finished: found.finished, Err: found.err,
 		SolveTotal: found.solveTotal, SolveDone: found.solveDone,
-		Problems: found.problems, Rejected: found.rejected, Taxonomy: found.taxonomy,
+		Saving: found.saving, SaveStage: found.saveStage, SaveTotal: found.saveTotal, SaveDone: found.saveDone,
+		SaveOutcome: found.saveResult,
+		Problems:    found.problems, Rejected: found.rejected, Taxonomy: found.taxonomy,
 	}, true
 }
 
@@ -204,8 +218,9 @@ var (
 )
 
 // BeginSave claims the right to save the problems of a finished job, so that a double click or a second tab does not
-// save them twice at the same moment. EndSave gives it back. Saving the same problems again later is safe, because the
-// similarity check finds what was saved already.
+// save them twice at the same moment. The saving goes on in the background, reporting with SaveProgress, and EndSave
+// ends it with its outcome. Saving the same problems again later is safe, because the similarity check finds what was
+// saved already.
 func (j *Jobs) BeginSave(id, owner string) (*Snapshot, error) {
 	j.mu.Lock()
 	found, ok := j.jobs[id]
@@ -222,14 +237,28 @@ func (j *Jobs) BeginSave(id, owner string) (*Snapshot, error) {
 		return nil, ErrSaving
 	}
 	found.saving = true
+	found.saveStage, found.saveTotal, found.saveDone, found.saveResult = "", 0, 0, nil
 	return &Snapshot{
 		ID: found.id, Info: found.info, TotalPages: found.totalPages, Finished: true,
 		Problems: found.problems, Rejected: found.rejected, Taxonomy: found.taxonomy,
 	}, nil
 }
 
-// EndSave ends what BeginSave began.
-func (j *Jobs) EndSave(id string) {
+// SaveProgress tells how far a save has got: done of total in the named stage.
+func (j *Jobs) SaveProgress(id, stage string, done, total int) {
+	j.mu.Lock()
+	found, ok := j.jobs[id]
+	j.mu.Unlock()
+	if !ok {
+		return
+	}
+	found.mu.Lock()
+	found.saveStage, found.saveDone, found.saveTotal = stage, done, total
+	found.mu.Unlock()
+}
+
+// EndSave ends what BeginSave began and keeps its outcome, for the page that asks how the save went.
+func (j *Jobs) EndSave(id string, outcome any) {
 	j.mu.Lock()
 	found, ok := j.jobs[id]
 	j.mu.Unlock()
@@ -238,6 +267,7 @@ func (j *Jobs) EndSave(id string) {
 	}
 	found.mu.Lock()
 	found.saving = false
+	found.saveResult = outcome
 	found.mu.Unlock()
 }
 

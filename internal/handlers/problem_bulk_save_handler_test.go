@@ -2,12 +2,14 @@ package handlers
 
 import (
 	"encoding/json"
+	"fmt"
 	"html/template"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -29,6 +31,13 @@ type fakeDB struct {
 	failCreate func(question string) bool
 	batchDown  bool // the batch request itself fails
 	requests   int  // how many batch requests came
+
+	searchDelay   time.Duration // how long each duplicate search takes
+	searching     int           // searches going on now
+	mostSearching int           // the most searches that were going on at once
+	batchSizes    []int         // how many problems each batch request had
+	dropBatchAt   int           // the batch request, counted from 1, whose connection is closed without an answer
+	rejectBatchAt int           // the batch request, counted from 1, that db-service answers with an error
 }
 
 func (db *fakeDB) createdProblems() []map[string]any {
@@ -53,6 +62,14 @@ func newSavingTestHandler(t *testing.T, extractor extraction.Extractor, db *fake
 				} `json:"languages"`
 			}
 			_ = json.Unmarshal(body, &search)
+			db.mu.Lock()
+			db.searching++
+			db.mostSearching = max(db.mostSearching, db.searching)
+			db.mu.Unlock()
+			time.Sleep(db.searchDelay)
+			db.mu.Lock()
+			db.searching--
+			db.mu.Unlock()
 			matches := []map[string]any{}
 			if db.similar != nil {
 				if code := db.similar(search.Languages[0].Text); code != "" {
@@ -67,8 +84,15 @@ func newSavingTestHandler(t *testing.T, extractor extraction.Extractor, db *fake
 			_ = json.Unmarshal(body, &batch)
 			db.mu.Lock()
 			db.requests++
+			request := db.requests
+			db.batchSizes = append(db.batchSizes, len(batch.Problems))
 			db.mu.Unlock()
-			if db.batchDown {
+			if db.dropBatchAt == request {
+				connection, _, _ := responseWriter.(http.Hijacker).Hijack()
+				_ = connection.Close()
+				return
+			}
+			if db.batchDown || db.rejectBatchAt == request {
 				http.Error(responseWriter, "down", http.StatusInternalServerError)
 				return
 			}
@@ -129,12 +153,36 @@ func twoProblems() *extraction.Result {
 	return &extraction.Result{Problems: []extraction.Extracted{first, second}}
 }
 
-func saveBulkProblems(handler *ProblemsHandler, jobID string, fields url.Values) *httptest.ResponseRecorder {
+// startBulkSave presses Save: the answer is the progress bar, since the saving goes on in the background.
+func startBulkSave(handler *ProblemsHandler, jobID string, fields url.Values) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(http.MethodPost, "/chapter/bulk-upload/save?job="+jobID, strings.NewReader(fields.Encode()))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	recorder := httptest.NewRecorder()
 	handler.SaveBulkUploadProblems(recorder, request)
 	return recorder
+}
+
+func askSaveProgress(handler *ProblemsHandler, jobID string) *httptest.ResponseRecorder {
+	recorder := httptest.NewRecorder()
+	handler.BulkUploadSaveProgress(recorder, httptest.NewRequest(http.MethodGet, "/chapter/bulk-upload/save/progress?job="+jobID, nil))
+	return recorder
+}
+
+// saveBulkProblems presses Save and asks how it went until the saving is done, as the page does. It returns what the
+// page ends up showing, or the answer to Save itself when that was an error.
+func saveBulkProblems(handler *ProblemsHandler, jobID string, fields url.Values) *httptest.ResponseRecorder {
+	started := startBulkSave(handler, jobID, fields)
+	if started.Code != http.StatusOK {
+		return started
+	}
+	for range 400 {
+		answer := askSaveProgress(handler, jobID)
+		if !strings.Contains(answer.Body.String(), `id="bulk-upload-save-progress"`) {
+			return answer
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	panic("the saving did not end")
 }
 
 func saveFields() url.Values {
@@ -303,7 +351,7 @@ func TestSavingTheSameProblemsAtTheSameTimeIsRefused(t *testing.T) {
 	if got := saveBulkProblems(handler, jobID, saveFields()); got.Code != http.StatusConflict {
 		t.Errorf("while another save runs: status %d", got.Code)
 	}
-	handler.jobs.EndSave(jobID)
+	handler.jobs.EndSave(jobID, nil)
 	if got := saveBulkProblems(handler, jobID, saveFields()); got.Code != http.StatusOK {
 		t.Errorf("after it ended: status %d", got.Code)
 	}
@@ -394,5 +442,128 @@ func TestTheResultLetsTheTypeBeChangedWithinItsFamily(t *testing.T) {
 	}
 	if strings.Contains(body, `value="comprehension"`) || strings.Contains(body, `name="subtype-1"><option value="integer_type"`) {
 		t.Errorf("only types of the same family are offered: %s", body)
+	}
+}
+
+// problemsToSave is a PDF's worth of problems, each with a question of its own.
+func problemsToSave(count int) *extraction.Result {
+	result := &extraction.Result{}
+	for i := 1; i <= count; i++ {
+		result.Problems = append(result.Problems, extracted(extraction.SubtypeIntegerType, "easy", fmt.Sprintf("Question %d", i), []string{"5"}, nil, nil))
+	}
+	return result
+}
+
+func readProblems(t *testing.T, count int, db *fakeDB) (*ProblemsHandler, string) {
+	t.Helper()
+	handler := newSavingTestHandler(t, &fakeExtractor{result: problemsToSave(count)}, db)
+	return handler, readTwoProblems(t, handler)
+}
+
+// Saving a PDF's problems takes longer than a request may, so Save answers at once and the page asks how it went.
+func TestSavingAnswersAtOnceWithAProgressBarThatTheServerKeepsCurrent(t *testing.T) {
+	db := &fakeDB{searchDelay: 50 * time.Millisecond}
+	handler, jobID := readProblems(t, 3, db)
+
+	started := startBulkSave(handler, jobID, saveFields())
+	body := started.Body.String()
+	for _, want := range []string{`id="bulk-upload-save-progress"`, "/chapter/bulk-upload/save/progress?job=" + jobID, `hx-trigger="every 3s"`,
+		`hx-target="#bulk-upload-save-outcome"`} {
+		if started.Code != http.StatusOK || !strings.Contains(body, want) {
+			t.Fatalf("status %d, lacks %q: %s", started.Code, want, body)
+		}
+	}
+	if strings.Contains(body, "Saved ") {
+		t.Errorf("nothing is saved yet: %s", body)
+	}
+
+	// while it goes on the answer is the progress bar again, and it is refused a second time
+	if got := askSaveProgress(handler, jobID); !strings.Contains(got.Body.String(), `id="bulk-upload-save-progress"`) {
+		t.Errorf("while saving: %s", got.Body.String())
+	}
+	if got := startBulkSave(handler, jobID, saveFields()); got.Code != http.StatusConflict {
+		t.Errorf("a second Save while it goes on: status %d", got.Code)
+	}
+	// and then what was saved, once
+	for range 400 {
+		if got := askSaveProgress(handler, jobID); strings.Contains(got.Body.String(), "Saved 3 problems") {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("the saving never ended")
+}
+
+func TestSaveProgressHasNothingToSayForAJobThatIsNotSavingOrNotYours(t *testing.T) {
+	handler, jobID := readProblems(t, 2, &fakeDB{})
+
+	if got := askSaveProgress(handler, jobID); got.Code != http.StatusNotFound || got.Header().Get(bulkUploadResultHeader) == "" {
+		t.Errorf("never saved: status %d", got.Code)
+	}
+	if got := askSaveProgress(handler, "abc"); got.Code != http.StatusNotFound {
+		t.Errorf("unknown job: status %d", got.Code)
+	}
+	post := httptest.NewRecorder()
+	handler.BulkUploadSaveProgress(post, httptest.NewRequest(http.MethodPost, "/chapter/bulk-upload/save/progress", nil))
+	if post.Code != http.StatusMethodNotAllowed {
+		t.Errorf("POST: status %d", post.Code)
+	}
+}
+
+func TestDuplicateChecksRunSeveralAtATimeAndKeepTheOrder(t *testing.T) {
+	db := &fakeDB{searchDelay: 30 * time.Millisecond, similar: func(question string) string {
+		if question == "Question 7" {
+			return "PRB-7"
+		}
+		return ""
+	}}
+	handler, jobID := readProblems(t, 12, db)
+
+	body := saveBulkProblems(handler, jobID, saveFields()).Body.String()
+
+	if !strings.Contains(body, "Saved 11 problems") || !strings.Contains(body, "Problem 7: PRB-7") {
+		t.Errorf("body: %s", body)
+	}
+	if db.mostSearching < 2 || db.mostSearching > saveCheckWorkers {
+		t.Errorf("%d searches at once, want between 2 and %d", db.mostSearching, saveCheckWorkers)
+	}
+	created := db.createdProblems()
+	if len(created) != 11 || questionOf(created[0]) != "Question 1" || questionOf(created[6]) != "Question 8" {
+		t.Errorf("the problems should be saved in the order of the PDF: %d created", len(created))
+	}
+}
+
+func TestProblemsGoToDBServiceInBatchesAndOneBatchFailingLosesOnlyItsOwn(t *testing.T) {
+	db := &fakeDB{rejectBatchAt: 2}
+	handler, jobID := readProblems(t, 60, db)
+
+	body := saveBulkProblems(handler, jobID, saveFields()).Body.String()
+
+	if !slices.Equal(db.batchSizes, []int{25, 25, 10}) {
+		t.Errorf("batches of %v", db.batchSizes)
+	}
+	// problems 26 to 50 were the second batch
+	for _, want := range []string{"Saved 35 problems", "25 problems could not be saved", "Problem 26: It could not be saved right now.", "Problem 50:"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body lacks %q: %s", want, body)
+		}
+	}
+	if strings.Contains(body, "Problem 25:") || strings.Contains(body, "Problem 51:") {
+		t.Errorf("only the second batch failed: %s", body)
+	}
+	if len(db.createdProblems()) != 35 {
+		t.Errorf("created %d", len(db.createdProblems()))
+	}
+}
+
+// A batch that gets no answer may have been stored, so the page does not say it was not.
+func TestABatchWithNoAnswerIsNotReportedAsNotSaved(t *testing.T) {
+	db := &fakeDB{dropBatchAt: 1}
+	handler, jobID := readProblems(t, 2, db)
+
+	body := saveBulkProblems(handler, jobID, saveFields()).Body.String()
+
+	if !strings.Contains(body, "may have been saved") || strings.Contains(body, "could not be saved right now") {
+		t.Errorf("body: %s", body)
 	}
 }

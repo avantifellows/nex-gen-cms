@@ -1,0 +1,18 @@
+<!-- While the problems are being saved the page asks, every 3 seconds, how far the saving has got. The answer replaces
+     the contents of the outcome area: this progress again while it goes on, and what was saved once it is done, which
+     stops the asking. -->
+<div id="bulk-upload-save-progress" class="space-y-2" role="status"
+    hx-get="/chapter/bulk-upload/save/progress?job={{ .ID }}" hx-trigger="every 3s"
+    hx-target="#bulk-upload-save-outcome" hx-swap="innerHTML" hx-include="unset" hx-disabled-elt="this">
+    {{ if .Total }}
+    <p class="text-sm text-ink">
+        {{ if eq .Stage "checking" }}Checking for duplicates: {{ .Done }} of {{ .Total }} problems done.{{ else }}Saving: {{ .Done }} of {{ .Total }} problems done.{{ end }}
+    </p>
+    <div class="h-2 w-full rounded bg-border overflow-hidden" aria-hidden="true">
+        <div class="h-2 bg-success transition-all" style="width: {{ .Percent }}%"></div>
+    </div>
+    {{ else }}
+    <p class="text-sm text-ink">Starting to save…</p>
+    {{ end }}
+    <p class="text-xs text-ink-muted">Keep this page open until it says how many were saved.</p>
+</div>

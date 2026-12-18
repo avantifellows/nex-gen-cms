@@ -71,9 +71,10 @@ Then read this file fully before doing anything else in this session.
   polled every 5s) with Amazon Bedrock (Claude Haiku 5.5 via the India inference profile; credentials from the
   AWS default chain, none = the screen says it is not set up). Printed answer keys are applied, the model solves
   only unanswered problems, figures are cropped out of the pages (OpenDataLoader + `pdftoppm`; optional). The
-  result screen lets the user fix each problem's type, then `/chapter/bulk-upload/save` sends them in one
-  db-service `resources/problems/batch` call, tagged "needs verification" (duplicates found with
-  `problems/similar-search` are skipped). See `context/architecture.md`.
+  result screen lets the user fix each problem's type, then `/chapter/bulk-upload/save` starts a background
+  save (polled via `/chapter/bulk-upload/save/progress` every 3s): duplicate checks with `problems/similar-search`
+  run 6 at a time, the rest go to db-service `resources/problems/batch` in slices of 25, tagged "needs
+  verification". See `context/architecture.md`.
 - Review Comments box on the edit problem screen (`type_params.review_comments`): a non-empty comment puts the
   locked tag "needs production intervention" on the problem (client-side, `input_tags.html`); the chapter
   Problems tab has "Needs verification only" and "Needs production intervention only" filters (client-side, row

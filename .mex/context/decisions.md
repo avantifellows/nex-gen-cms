@@ -132,8 +132,8 @@ a concurrent edit made during the (up to 60s) render. Bumping `pdfCacheVersion` 
 **Date:** 2026-12-18
 **Status:** Active
 **Decision:** A PDF is read by Claude on Amazon Bedrock (India inference profile) in 2-page chunks inside an
-in-memory background job that the page polls every 5s. Problems are saved only when the user presses Save, in one
-db-service batch call, tagged "needs verification" (topic/skill/difficulty are model guesses). The user can correct
+in-memory background job that the page polls every 5s. Problems are saved only when the user presses Save, by a background
+save on the same job (6 parallel duplicate checks, then db-service batches of 25, polled every 3s), tagged "needs verification" (topic/skill/difficulty are model guesses). The user can correct
 each problem's type before saving; a reviewer's comment on the edit screen adds the locked tag "needs production
 intervention".
 **Reasoning:** A whole PDF in one request exceeds timeouts and output limits; Bedrock keeps PDFs in India and
@@ -142,8 +142,9 @@ editable after saving (`16a54966`), so it is chosen before.
 **Alternatives considered:** OpenRouter/Qwen (replaced, no data-residency control); saving automatically as
 chunks finish (rejected, no chance to fix types); server-side tagging for review comments (rejected, done in the
 tags box instead).
-**Consequences:** A server restart loses unsaved results; saves run one similarity check per problem; failed
-problems must be re-uploaded.
+**Consequences:** A server restart loses unsaved results or a save in progress; failed problems must be
+re-uploaded. Saving is a background job because 200 problems of checks and batches outlast nginx's 60s and the
+30s db-service client; a batch that gets no answer is reported as "may have been saved", not as failed.
 
 ### Problems belong to a chapter, with optional topics
 **Date:** 2026-10-28

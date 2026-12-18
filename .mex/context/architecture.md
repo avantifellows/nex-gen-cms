@@ -81,7 +81,7 @@ all content data (chapters/topics/tests/problems/…) comes from the db-service 
   `AWS_REGION`); `validate.go` rejects or flags bad problems; `figures.go` crops figures (`ODLFigureFinder`,
   needs Python + `opendataloader-pdf`, Java, `pdftoppm`; `scripts/odl_extract.py`) and uses the model to locate
   figures on scanned pages; `subtype.go` lists which types a problem can be switched to. Handlers:
-  `problem_bulk_upload_handler.go` (upload, progress, result) and `problem_bulk_save_handler.go` (save).
+  `problem_bulk_upload_handler.go` (upload, progress, result) and `problem_bulk_save_handler.go` (save: a background goroutine per job, progress kept on the `Jobs` entry).
   `NewBedrockExtractor` returns nil when there are no AWS credentials; the screen then says PDF reading is not set up.
 - **Problem scope** — a problem has a required `chapter_id` and optional `topic_ids` (`models.Problem`;
   topics may belong to other chapters). `ProblemsHandler` lists by chapter (`chapterProblemsQuery`, topic as
