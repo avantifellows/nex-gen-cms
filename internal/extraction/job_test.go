@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"html/template"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -219,6 +220,45 @@ func TestJobDropsARepeatWordedDifferentlyButNotARestartedNumber(t *testing.T) {
 
 	if len(snapshot.Problems) != 3 {
 		t.Errorf("got %d problems, want the repeat of 6 dropped and the second 1 kept", len(snapshot.Problems))
+	}
+	// a repeat that was only very much alike is named, so that it can be seen
+	if len(snapshot.Rejected) != 1 || snapshot.Rejected[0].Pages != "3-4" ||
+		snapshot.Rejected[0].Number != 6 || !strings.Contains(snapshot.Rejected[0].Reason, "repeat of an earlier problem") {
+		t.Errorf("rejected = %+v, want the dropped repeat of 6 on pages 3-4", snapshot.Rejected)
+	}
+}
+
+// Problems that share a number and a generic stem but have other options are different problems, in different
+// sections of the paper, and a question that only half matches is not a repeat either.
+func TestJobKeepsProblemsThatOnlyShareANumberAndAStem(t *testing.T) {
+	numbered := func(number int, question string, options ...string) Extracted {
+		problem := problemOn(question)
+		problem.Number = number
+		for _, option := range options {
+			content := &problem.Problem.LangVersions[0].MetaData
+			content.Options = append(content.Options, template.HTML(option))
+		}
+		return problem
+	}
+	extractor := &scriptedExtractor{answer: func(scope Scope) (*Result, error) {
+		if scope.FirstPage == 1 {
+			return &Result{Problems: []Extracted{
+				numbered(5, "<p>Which of the following is correct?</p>", "The speed is constant", "The force is zero", "Energy is lost", "Momentum grows"),
+				numbered(7, "<p>Find the value of x in the equation shown here today</p>"),
+			}}, nil
+		}
+		return &Result{Problems: []Extracted{
+			numbered(5, "<p>Which of the following is correct?</p>", "Sodium is a metal", "Chlorine is a gas", "Argon reacts freely", "Neon is a solid"),
+			numbered(7, "<p>Find the value of y in the equation given below please</p>"),
+		}}, nil
+	}}
+	jobs := NewJobs(extractor)
+
+	id, _ := jobs.Start("a@x.org", JobInfo{}, makePDF(4), Taxonomy{})
+	snapshot := waitUntilFinished(t, jobs, id, "a@x.org")
+
+	if len(snapshot.Problems) != 4 || len(snapshot.Rejected) != 0 {
+		t.Errorf("got %d problems and %d rejected, want all 4 kept", len(snapshot.Problems), len(snapshot.Rejected))
 	}
 }
 

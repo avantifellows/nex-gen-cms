@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -438,15 +439,16 @@ func (r *job) chunkDone(index int, result *Result, err error) {
 	r.results[index] = result
 }
 
-// merge puts together what the chunks read, in page order. A problem whose question is the same as one already
-// read is dropped: the reading of each chunk is told to skip what began on another chunk's pages, and this catches
-// a model that did not.
+// merge puts together what the chunks read, in page order. A problem that is the same as one already read, in its
+// question and its options, is dropped: the reading of each chunk is told to skip what began on another chunk's
+// pages, and this catches a model that did not. One that is only very much like an earlier problem is dropped too,
+// but named in the rejected list, so that nobody loses a problem without being able to see it.
 func (r *job) merge() (problems []Extracted, rejected []Rejected, key []KeyEntry) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	seen := map[string]bool{}
-	byNumber := map[int][]string{} // the questions kept so far, by printed number
+	byNumber := map[int][]string{} // the questions and options kept so far, by printed number
 	for i, result := range r.results {
 		if result == nil {
 			continue
@@ -454,7 +456,16 @@ func (r *job) merge() (problems []Extracted, rejected []Rejected, key []KeyEntry
 		pages := r.chunks[i].Pages
 		for _, problem := range result.Problems {
 			text := questionKey(problem)
-			if seen[text] || sameProblemAgain(byNumber[problem.Number], text) {
+			if seen[text] {
+				continue
+			}
+			if sameProblemAgain(byNumber[problem.Number], text) {
+				rejected = append(rejected, Rejected{
+					Number:  problem.Number, // as printed in the PDF
+					Pages:   pages,
+					Reason:  "Left out: it looks like a repeat of an earlier problem with the same number.",
+					Preview: preview(problem.raw.Question),
+				})
 				continue
 			}
 			seen[text] = true
@@ -484,9 +495,17 @@ func (r *job) complete(problems []Extracted, rejected []Rejected, err error, at 
 	r.finishedAt = at
 }
 
-// sameProblemAgain tells whether a question is one already kept under the same printed number, even if the model wrote
-// it out differently the second time (a figure described in words once and as a placeholder the other time). Numbering
-// that restarts in another section has questions that share few words, so it is not taken for a repeat.
+// repeatSimilarity is the share of the words of the shorter problem that the other has too, from which they are
+// taken for one problem. It is the bar that db-service sets for a look-alike.
+const repeatSimilarity = 0.75
+
+// figureText is what the model writes in place of a figure, which it words differently each time it reads one.
+var figureText = regexp.MustCompile(`\[\[\s*figure\s+\d+\s*\]\]|\[figure[^\]]*\]`)
+
+// sameProblemAgain tells whether a problem (its question and options) is one already kept under the same printed
+// number, even if the model wrote it out differently the second time. How a figure is worded is left out of the
+// comparison, since that is what differs. Numbering that restarts in another section has problems that share few
+// words, so it is not taken for a repeat.
 func sameProblemAgain(kept []string, text string) bool {
 	words := wordSet(text)
 	for _, earlier := range kept {
@@ -501,7 +520,7 @@ func sameProblemAgain(kept []string, text string) bool {
 				shared++
 			}
 		}
-		if float64(shared) >= 0.6*float64(smaller) {
+		if float64(shared) >= repeatSimilarity*float64(smaller) {
 			return true
 		}
 	}
@@ -510,20 +529,25 @@ func sameProblemAgain(kept []string, text string) bool {
 
 func wordSet(text string) map[string]bool {
 	words := map[string]bool{}
-	for _, word := range strings.FieldsFunc(text, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
+	for _, word := range strings.FieldsFunc(figureText.ReplaceAllString(text, " "), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
 		words[word] = true
 	}
 	return words
 }
 
-// questionKey is the question with its case, spacing and markup removed, so that the same question read twice is
-// found.
+// questionKey is the question and the options with their case, spacing and markup removed, so that the same problem
+// read twice is found. The options are part of it: two problems can share a stem such as "Which of the following is
+// correct?" and differ only there.
 func questionKey(problem Extracted) string {
 	if len(problem.Problem.LangVersions) == 0 {
 		return ""
 	}
-	question := strings.ToLower(string(problem.Problem.LangVersions[0].MetaData.Question))
-	return strings.Join(strings.Fields(strings.NewReplacer("<p>", " ", "</p>", " ", "<br>", " ").Replace(question)), " ")
+	content := problem.Problem.LangVersions[0].MetaData
+	text := string(content.Question)
+	for _, option := range content.Options {
+		text += " | " + string(option)
+	}
+	return strings.Join(strings.Fields(strings.NewReplacer("<p>", " ", "</p>", " ", "<br>", " ").Replace(strings.ToLower(text))), " ")
 }
 
 func countPages(pdf []byte) (int, error) {
