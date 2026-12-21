@@ -300,3 +300,35 @@ func TestJobsAreDroppedWhenOld(t *testing.T) {
 		t.Errorf("the new job should be there")
 	}
 }
+
+func TestJobsStartRefusesWhileTooManyAreRunning(t *testing.T) {
+	release := make(chan struct{})
+	jobs := NewJobs(&scriptedExtractor{answer: func(Scope) (*Result, error) {
+		<-release
+		return &Result{}, nil
+	}})
+
+	first, err := jobs.Start("a@x.org", JobInfo{}, makePDF(1), Taxonomy{})
+	if err != nil {
+		t.Fatalf("first start: %v", err)
+	}
+	// the same person has one reading going: another is refused
+	if _, err := jobs.Start("a@x.org", JobInfo{}, makePDF(1), Taxonomy{}); !errors.Is(err, ErrOwnerBusy) {
+		t.Errorf("second start by the same owner: got %v, want ErrOwnerBusy", err)
+	}
+	// another person is not held back by it, until the server-wide cap is reached
+	for i := 1; i < maxRunningJobs; i++ {
+		if _, err := jobs.Start(fmt.Sprintf("p%d@x.org", i), JobInfo{}, makePDF(1), Taxonomy{}); err != nil {
+			t.Fatalf("start by owner %d: %v", i, err)
+		}
+	}
+	if _, err := jobs.Start("late@x.org", JobInfo{}, makePDF(1), Taxonomy{}); !errors.Is(err, ErrTooManyJobs) {
+		t.Errorf("start over the server-wide cap: got %v, want ErrTooManyJobs", err)
+	}
+
+	close(release)
+	waitUntilFinished(t, jobs, first, "a@x.org")
+	if _, err := jobs.Start("a@x.org", JobInfo{}, makePDF(1), Taxonomy{}); err != nil {
+		t.Errorf("start after the reading finished: %v", err)
+	}
+}

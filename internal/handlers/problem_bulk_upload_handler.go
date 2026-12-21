@@ -410,6 +410,10 @@ func bulkUploadSolution(content models.ProbMetaData) template.HTML {
 // bulkExtractionFailure says what to tell the user when the model could not read the PDF.
 func bulkExtractionFailure(err error) (int, string) {
 	switch {
+	case errors.Is(err, extraction.ErrOwnerBusy):
+		return http.StatusTooManyRequests, "Your previous PDF is still being read. Wait for it to finish, then upload this one."
+	case errors.Is(err, extraction.ErrTooManyJobs):
+		return http.StatusTooManyRequests, "The server is busy reading other PDFs. Try again in a few minutes."
 	case errors.Is(err, extraction.ErrRefused):
 		return http.StatusUnprocessableEntity, "These pages could not be read."
 	case errors.Is(err, extraction.ErrTooLong):

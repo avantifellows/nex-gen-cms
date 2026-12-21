@@ -25,7 +25,12 @@ const (
 	MaxPages = 80
 
 	maxParallelChunks = 4
-	chunkTimeout      = 5 * time.Minute
+
+	// maxRunningPerOwner and maxRunningJobs cap the readings that go on at once, since each holds its PDF in memory and
+	// makes paid calls to the model. The page itself starts one reading at a time.
+	maxRunningPerOwner = 1
+	maxRunningJobs     = 5
+	chunkTimeout       = 5 * time.Minute
 
 	// jobKeepFor is how long a finished job stays available. A job older than three times this is dropped even if
 	// it never finished.
@@ -182,11 +187,40 @@ func (j *Jobs) Start(owner string, info JobInfo, pdf []byte, taxonomy Taxonomy) 
 
 	j.mu.Lock()
 	j.dropOldJobs()
+	if err := j.checkRunning(owner); err != nil {
+		j.mu.Unlock()
+		return "", err
+	}
 	j.jobs[id] = started
 	j.mu.Unlock()
 
 	go j.run(started, pdf)
 	return id, nil
+}
+
+// checkRunning says why another reading cannot start now, or nil when it can: the owner has one going already
+// (ErrOwnerBusy), or the server has as many as it takes (ErrTooManyJobs). j.mu must be held.
+func (j *Jobs) checkRunning(owner string) error {
+	running, runningForOwner := 0, 0
+	for _, other := range j.jobs {
+		other.mu.Lock()
+		finished := other.finished
+		other.mu.Unlock()
+		if finished {
+			continue
+		}
+		running++
+		if other.owner == owner {
+			runningForOwner++
+		}
+	}
+	switch {
+	case runningForOwner >= maxRunningPerOwner:
+		return ErrOwnerBusy
+	case running >= maxRunningJobs:
+		return ErrTooManyJobs
+	}
+	return nil
 }
 
 // Get returns a job, only to the person who started it.
@@ -209,6 +243,13 @@ func (j *Jobs) Get(id, owner string) (*Snapshot, bool) {
 		Problems:    found.problems, Rejected: found.rejected, Taxonomy: found.taxonomy,
 	}, true
 }
+
+// ErrOwnerBusy and ErrTooManyJobs are why Start says no when readings are going on already: one of the person's own,
+// or too many from everybody.
+var (
+	ErrOwnerBusy   = errors.New("a PDF of this person is being read already")
+	ErrTooManyJobs = errors.New("too many PDFs are being read")
+)
 
 // ErrNotReady, ErrSaving and ErrJobGone are why BeginSave says no.
 var (
