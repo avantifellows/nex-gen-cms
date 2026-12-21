@@ -320,7 +320,7 @@ func (j *Jobs) dropOldJobs() {
 	now := j.now()
 	for id, old := range j.jobs {
 		old.mu.Lock()
-		expired := (old.finished && now.Sub(old.finishedAt) > j.keepFor) || now.Sub(old.created) > 3*j.keepFor
+		expired := !old.saving && ((old.finished && now.Sub(old.finishedAt) > j.keepFor) || now.Sub(old.created) > 3*j.keepFor)
 		old.mu.Unlock()
 		if expired {
 			delete(j.jobs, id)
