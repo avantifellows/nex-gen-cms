@@ -233,7 +233,10 @@ func (h *ProblemsHandler) uploadBulkProblemsPDF(responseWriter http.ResponseWrit
 	}
 
 	// the reading goes on in the background, a few pages at a time, and the page asks how far it has got
-	jobID, err := h.jobs.Start(bulkUploadOwner(request), extraction.JobInfo{FileName: fileName, SizeBytes: header.Size}, pdf, *taxonomy)
+	jobID, err := h.jobs.Start(bulkUploadOwner(request), extraction.JobInfo{
+		FileName: fileName, SizeBytes: header.Size,
+		Curriculum: int(curriculumID), Grade: int(gradeID), Subject: int(subjectID),
+	}, pdf, *taxonomy)
 	if err != nil {
 		status, message := bulkExtractionFailure(err)
 		if status >= http.StatusInternalServerError {

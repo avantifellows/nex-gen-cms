@@ -103,6 +103,15 @@ func (h *ProblemsHandler) SaveBulkUploadProblems(responseWriter http.ResponseWri
 		return
 	}
 
+	// the topics were chosen for the curriculum of the upload, so another curriculum, grade or subject would save
+	// them under the wrong one
+	if info := snapshot.Info; info.Curriculum != int(curriculumID) || info.Grade != int(gradeID) || info.Subject != int(subjectID) {
+		h.jobs.EndSave(jobID, nil)
+		writeBulkUploadError(responseWriter, http.StatusConflict,
+			"The curriculum, grade or subject was changed after the PDF was uploaded. Choose the ones you uploaded it under, or upload the PDF again.")
+		return
+	}
+
 	// the types chosen on the screen, by the number of the problem, are read before the request ends
 	chosen := make(map[int]string, len(snapshot.Problems))
 	for index := range snapshot.Problems {

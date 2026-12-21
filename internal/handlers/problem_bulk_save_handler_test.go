@@ -567,3 +567,30 @@ func TestABatchWithNoAnswerIsNotReportedAsNotSaved(t *testing.T) {
 		t.Errorf("body: %s", body)
 	}
 }
+
+// The topics were offered for the curriculum, grade and subject of the upload, so a save under others is refused,
+// and it leaves the job free to be saved under the right ones.
+func TestSavingUnderAnotherCurriculumGradeOrSubjectThanTheUploadIsRefused(t *testing.T) {
+	db := &fakeDB{}
+	handler := newSavingTestHandler(t, &fakeExtractor{result: twoProblems()}, db)
+	jobID := readTwoProblems(t, handler)
+
+	for _, name := range []string{CURRICULUM_DROPDOWN_NAME, GRADE_DROPDOWN_NAME, SUBJECT_DROPDOWN_NAME} {
+		fields := saveFields()
+		fields.Set(name, "99")
+		recorder := startBulkSave(handler, jobID, fields)
+		if recorder.Code != http.StatusConflict || !strings.Contains(recorder.Body.String(), "was changed after the PDF was uploaded") {
+			t.Errorf("%s changed: status %d: %s", name, recorder.Code, recorder.Body.String())
+		}
+	}
+	if len(db.createdProblems()) != 0 {
+		t.Errorf("nothing should have been saved")
+	}
+
+	if recorder := saveBulkProblems(handler, jobID, saveFields()); recorder.Code != http.StatusOK {
+		t.Errorf("saving under the upload's own choices afterwards: status %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if len(db.createdProblems()) != 2 {
+		t.Errorf("got %d problems saved, want 2", len(db.createdProblems()))
+	}
+}

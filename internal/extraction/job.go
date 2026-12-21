@@ -59,6 +59,9 @@ type ChunkStatus struct {
 type JobInfo struct {
 	FileName  string
 	SizeBytes int64
+	// Curriculum, Grade and Subject are the ones chosen on the screen when the PDF was uploaded: the topics offered to
+	// the model are those of that curriculum, so the problems must be saved under the same three.
+	Curriculum, Grade, Subject int
 }
 
 // Snapshot is a job as it is at one moment, safe to read while the job goes on.
