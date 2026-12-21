@@ -188,9 +188,17 @@ const (
 // ends the save with a bulkUploadSaved for the page to show, whatever happens, so that the page never waits for ever.
 func (h *ProblemsHandler) runBulkSave(jobID string, problems []extraction.Extracted, chosen map[int]string, target bulkSaveTarget) {
 	saved := bulkUploadSaved{}
+	accounted := make([]bool, len(problems)) // problems that are in the outcome, whichever list
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			log.Printf("bulk upload: saving job %s panicked: %v", jobID, recovered)
+			// the problems that were not reached must not vanish from the outcome
+			for index, done := range accounted {
+				if !done {
+					saved.Failed = append(saved.Failed, bulkUploadSkipped{Number: index + 1, Detail: "It was not saved: something went wrong. Look in this chapter's problems before uploading it again."})
+				}
+			}
+			slices.SortFunc(saved.Failed, func(a, b bulkUploadSkipped) int { return a.Number - b.Number })
 		}
 		h.jobs.EndSave(jobID, saved)
 	}()
@@ -201,6 +209,7 @@ func (h *ProblemsHandler) runBulkSave(jobID string, problems []extraction.Extrac
 	var numbers []int // the number in the result table of each payload
 	for index, check := range checked {
 		number := index + 1
+		accounted[index] = check.reason != "" || check.duplicate != ""
 		switch {
 		case check.reason != "":
 			saved.Failed = append(saved.Failed, bulkUploadSkipped{Number: number, Detail: check.reason})
@@ -217,6 +226,7 @@ func (h *ProblemsHandler) runBulkSave(jobID string, problems []extraction.Extrac
 		end := min(start+saveBatchSize, len(payloads))
 		failed, detail := h.saveBatch(payloads[start:end])
 		for offset := range payloads[start:end] {
+			accounted[numbers[start+offset]-1] = true
 			if reason, isFailed := failed[offset]; isFailed {
 				saved.Failed = append(saved.Failed, bulkUploadSkipped{Number: numbers[start+offset], Detail: firstNonEmpty(reason, detail)})
 			} else {
