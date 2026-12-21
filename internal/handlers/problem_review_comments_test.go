@@ -55,6 +55,27 @@ func TestTagsBoxCanBeChangedFromOutside(t *testing.T) {
 	}
 }
 
+// A tag is typed by people, so its name must reach a chip as text. Put into innerHTML, a tag named
+// "<img src=x onerror=...>" would run for everyone who opens a problem that carries it.
+func TestTagChipsShowTheTagNameAsText(t *testing.T) {
+	content, err := os.ReadFile("../../web/html/input_tags.html")
+	if err != nil {
+		t.Fatalf("read input_tags.html: %v", err)
+	}
+	script := string(content)
+	if strings.Contains(script, "${tag}") {
+		t.Errorf("input_tags.html puts a tag name into markup")
+	}
+	if strings.Contains(script, "chip.innerHTML") {
+		t.Errorf("a chip must not be built from markup")
+	}
+	for _, want := range []string{"chip.textContent = tag;", "document.createElement('button')", "chip.appendChild(removeButton);"} {
+		if !strings.Contains(script, want) {
+			t.Errorf("input_tags.html lacks %q", want)
+		}
+	}
+}
+
 func TestAddAndCopyScreensHaveNoReviewCommentsBox(t *testing.T) {
 	problem := &models.Problem{
 		ID: 7, Subtype: "mcq_single_answer", ChapterID: 9,

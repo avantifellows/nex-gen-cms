@@ -79,11 +79,14 @@
                         container.insertBefore(chip, input);
                         return;
                     }
-                    chip.innerHTML = `
-                        ${tag}
-                        <button type="button" class="ml-1 text-accent-hover hover:text-accent-hover font-bold">&times;</button>
-                    `;
-                    chip.querySelector('button').addEventListener('click', () => {
+                    // the name is set as text: it is typed by people, and as HTML it would run as markup
+                    chip.textContent = tag;
+                    const removeButton = document.createElement('button');
+                    removeButton.type = 'button';
+                    removeButton.className = 'ml-1 text-accent-hover hover:text-accent-hover font-bold';
+                    removeButton.textContent = '\u00d7';
+                    chip.appendChild(removeButton);
+                    removeButton.addEventListener('click', () => {
                         state.tags = state.tags.filter(t => t !== tag);
                         renderTags();
                     });
