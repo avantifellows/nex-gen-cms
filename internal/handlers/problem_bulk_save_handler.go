@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -351,12 +352,23 @@ func newBulkProblemPayload(problem models.Problem, chapterID, curriculumID int16
 	}
 }
 
+// imageTags matches the <img> elements that figures are written as.
+var imageTags = regexp.MustCompile(`(?is)<img\b[^>]*>`)
+
 // similarProblemCodes is the codes of the problems that the curriculum has already and that this one matches, joined
 // for showing, or "" when there are none.
 func (h *ProblemsHandler) similarProblemCodes(problem models.Problem, curriculumID int16) (string, error) {
 	languages := extractSimilarityLanguages(problem)
 	if len(languages) == 0 {
 		return "", nil
+	}
+	// the figures are pictures inside the text, which would swamp its words and make the request huge; the copies
+	// sent here are stripped of them, the problem itself keeps its pictures
+	for i := range languages {
+		languages[i].Text = imageTags.ReplaceAllString(languages[i].Text, " ")
+		for j, option := range languages[i].Options {
+			languages[i].Options[j] = imageTags.ReplaceAllString(option, " ")
+		}
 	}
 	var response dto.SimilarSearchResponse
 	if err := h.problemsService.Post(similarSearchEndPoint,
