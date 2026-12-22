@@ -224,11 +224,11 @@ func (h *ProblemsHandler) runBulkSave(jobID string, problems []extraction.Extrac
 	for start := 0; start < len(payloads); start += saveBatchSize {
 		h.jobs.SaveProgress(jobID, "saving", start, len(payloads))
 		end := min(start+saveBatchSize, len(payloads))
-		failed, detail := h.saveBatch(payloads[start:end])
+		failed := h.saveBatch(payloads[start:end])
 		for offset := range payloads[start:end] {
 			accounted[numbers[start+offset]-1] = true
 			if reason, isFailed := failed[offset]; isFailed {
-				saved.Failed = append(saved.Failed, bulkUploadSkipped{Number: numbers[start+offset], Detail: firstNonEmpty(reason, detail)})
+				saved.Failed = append(saved.Failed, bulkUploadSkipped{Number: numbers[start+offset], Detail: reason})
 			} else {
 				saved.Saved++
 			}
@@ -237,20 +237,11 @@ func (h *ProblemsHandler) runBulkSave(jobID string, problems []extraction.Extrac
 	slices.SortFunc(saved.Failed, func(a, b bulkUploadSkipped) int { return a.Number - b.Number })
 }
 
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if value != "" {
-			return value
-		}
-	}
-	return ""
-}
-
 // saveBatch sends payloads to db-service in one request. It returns the places of the ones that were not saved, with
 // why, or an empty map when all were. db-service saves what it can and names the entries that failed by their place
 // in the request. When the request itself fails, every entry failed: certainly so when db-service answered with an
 // error, and possibly not so when there was no answer (the request timed out), since db-service may have stored them.
-func (h *ProblemsHandler) saveBatch(payloads []bulkProblemPayload) (failed map[int]string, detail string) {
+func (h *ProblemsHandler) saveBatch(payloads []bulkProblemPayload) (failed map[int]string) {
 	var outcome struct {
 		Failed []struct {
 			Index int `json:"index"`
@@ -267,7 +258,7 @@ func (h *ProblemsHandler) saveBatch(payloads []bulkProblemPayload) (failed map[i
 		for index := range payloads {
 			failed[index] = reason
 		}
-		return failed, ""
+		return failed
 	}
 	for _, failure := range outcome.Failed {
 		if failure.Index < 0 || failure.Index >= len(payloads) {
@@ -276,11 +267,11 @@ func (h *ProblemsHandler) saveBatch(payloads []bulkProblemPayload) (failed map[i
 			for index := range payloads {
 				failed[index] = "It could not be saved right now."
 			}
-			return failed, ""
+			return failed
 		}
 		failed[failure.Index] = "It could not be saved right now."
 	}
-	return failed, ""
+	return failed
 }
 
 // duplicateCheck is what is known of one problem before it is sent: the problem with the type chosen for it, or why it
