@@ -24,10 +24,11 @@ dnf install -y git nginx golang certbot python3-certbot-nginx firewalld
 
 # The bulk upload crops the figures of a PDF out of its pages: OpenDataLoader (Java + Python) says where the figures
 # are, and pdftoppm draws the pages. Without them PDFs are still read, but figures are only described in words.
+# The version is pinned (the one the figure cropping was tried with), so a new release is not installed unseen as root.
 # A failure here must not stop the boot, so the app itself is still deployed.
 log "Installing figure cropping tools (Java, poppler, OpenDataLoader)"
 dnf install -y java-17-amazon-corretto-headless poppler-utils python3-pip || log "figure tools: dnf install failed; continuing"
-python3 -m pip install --upgrade opendataloader-pdf || log "figure tools: pip install failed; continuing"
+python3 -m pip install opendataloader-pdf==1.8.1 || log "figure tools: pip install failed; continuing"
 
 log "Installing system fonts required for PDF generation (MathJax, Chromium)"
 # google-noto-sans-fonts only covers Latin/Greek/Cyrillic, so without the per-script Noto packages
