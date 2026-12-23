@@ -809,16 +809,17 @@ func (f Figure) widthPoints() float64 { return (f.box[2] - f.box[0]) * (1 + 2*cr
 
 // attachFigures turns the markers in the problems into pictures. A marker for a figure that was not found, and
 // that the model made up, is dropped, so only pictures cut from the PDF itself ever reach a problem. A problem
-// that now shows its figure no longer carries the "figure missing" flag.
+// that now shows all its figures no longer carries the "figure missing" flag.
 func attachFigures(problems []Extracted, figures map[int]Figure) {
 	for index := range problems {
 		problem := &problems[index]
-		shown := 0
+		shown, dropped := 0, 0
 		replace := func(html string) string {
 			return figureMarker.ReplaceAllStringFunc(html, func(found string) string {
 				number, _ := strconv.Atoi(figureMarker.FindStringSubmatch(found)[1])
 				figure, ok := figures[number]
 				if !ok {
+					dropped++
 					return ""
 				}
 				shown++
@@ -839,7 +840,7 @@ func attachFigures(problems []Extracted, figures map[int]Figure) {
 			solutions[i] = solution
 		}
 		content.Solutions = solutions
-		if shown > 0 {
+		if shown > 0 && dropped == 0 {
 			problem.HasFigure = false
 		}
 	}

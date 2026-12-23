@@ -191,8 +191,21 @@ func TestAttachFiguresReplacesKnownMarkersOnly(t *testing.T) {
 	if !strings.Contains(solutionOf(got), "<img ") {
 		t.Errorf("solution = %s", solutionOf(got))
 	}
-	if got.HasFigure {
-		t.Errorf("a problem that shows its figure is no longer missing one")
+	if !got.HasFigure {
+		t.Errorf("a problem with a dropped marker is still missing a figure")
+	}
+
+	whole, reason := buildProblem(problemOutput{
+		Number: "1", Question: "See [[figure 3]] and [[figure 9]]", Subtype: SubtypeMCQSingleAnswer,
+		Options: []string{"a", "b"}, Answers: []string{"A"}, Difficulty: "easy", HasFigure: true, AnswerSource: "pdf",
+	}, idSet(testTaxonomy.Topics), idSet(testTaxonomy.Skills))
+	if reason != "" {
+		t.Fatalf("build: %s", reason)
+	}
+	complete := []Extracted{*whole}
+	attachFigures(complete, map[int]Figure{3: figure, 9: figure})
+	if complete[0].HasFigure {
+		t.Errorf("a problem that shows all its figures is no longer missing one")
 	}
 
 	// with nothing found, the flag stays
