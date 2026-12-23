@@ -30,7 +30,7 @@ func TestEditScreenHasReviewCommentsFilledIn(t *testing.T) {
 	}
 	// the tag follows the box in the page: added with a comment, taken off when it is emptied
 	for _, want := range []string{
-		"window.setTagForSection(mainTagsRoot, reviewTag, reviewCommentsBox.value.trim() !== '')",
+		"window.setTagForSection(mainTagsRoot, reviewTag, !!reviewCommentsBox && reviewCommentsBox.value.trim() !== '')",
 		"window.setTagLockForSection(mainTagsRoot, reviewTag, true)",
 		"followComment();",
 		"reviewCommentsBox.addEventListener('input'",
@@ -94,4 +94,13 @@ func TestAddAndCopyScreensHaveNoReviewCommentsBox(t *testing.T) {
 		}
 	}
 	// a copy is a new problem, and its save sends a comment only when the box is there, so none is carried over
+
+	// with no comment box the tag is still locked, so nobody types it in, and it is taken off a copied problem
+	for name, html := range map[string]string{"add": add, "copy": cp} {
+		for _, want := range []string{"window.setTagLockForSection(mainTagsRoot, reviewTag, true)", "followComment();"} {
+			if !strings.Contains(html, want) {
+				t.Errorf("%s screen lacks %q", name, want)
+			}
+		}
+	}
 }

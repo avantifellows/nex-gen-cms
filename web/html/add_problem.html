@@ -1217,19 +1217,18 @@
             return versions;
         }
 
-        // The tag "needs production intervention" is on a problem exactly when it has a review comment: typing a comment
-        // puts the tag in the tags box and emptying the comment takes it out. The tag is locked, so it cannot be added or
-        // removed by hand, only through the comment. Opening a problem puts the tag in line with its comment too.
+        // The tag "needs production intervention" is locked and follows the review comment, so it cannot be set by hand.
+        // Add and copy have no comment box, so a problem there never carries it.
         const reviewCommentsBox = document.getElementById('review-comments');
+        const reviewTag = 'needs production intervention';
+        window.setTagLockForSection(mainTagsRoot, reviewTag, true);
+        const followComment = () => {
+            window.setTagForSection(mainTagsRoot, reviewTag, !!reviewCommentsBox && reviewCommentsBox.value.trim() !== '');
+        };
         if (reviewCommentsBox) {
-            const reviewTag = 'needs production intervention';
-            const followComment = () => {
-                window.setTagForSection(mainTagsRoot, reviewTag, reviewCommentsBox.value.trim() !== '');
-            };
-            window.setTagLockForSection(mainTagsRoot, reviewTag, true);
             reviewCommentsBox.addEventListener('input', followComment);
-            followComment();
         }
+        followComment();
 
         // The review comment of the problem being edited. type_params is replaced as a whole when a problem is saved, so
         // the comment is always sent, empty when it was cleared. The box is only on the edit screen.
