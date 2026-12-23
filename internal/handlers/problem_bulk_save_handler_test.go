@@ -594,3 +594,92 @@ func TestSavingUnderAnotherCurriculumGradeOrSubjectThanTheUploadIsRefused(t *tes
 		t.Errorf("got %d problems saved, want 2", len(db.createdProblems()))
 	}
 }
+
+func payloadWithQuestion(size int) bulkProblemPayload {
+	question := template.HTML(strings.Repeat("x", size))
+	return bulkProblemPayload{LangVersions: []models.LangVersion{{LangCode: "en", MetaData: models.ProbMetaData{Question: question}}}}
+}
+
+func TestBatchEndSplitsBySizeAndByBytesButNeverLeavesABatchEmpty(t *testing.T) {
+	small := make([]bulkProblemPayload, 30)
+	for i := range small {
+		small[i] = payloadWithQuestion(10)
+	}
+	if end := batchEnd(small, 0); end != saveBatchSize {
+		t.Errorf("small problems: the batch ends at %d, want %d", end, saveBatchSize)
+	}
+	if end := batchEnd(small, saveBatchSize); end != 30 {
+		t.Errorf("the rest: the batch ends at %d, want 30", end)
+	}
+
+	third := saveBatchBytes / 3
+	pictures := []bulkProblemPayload{payloadWithQuestion(third), payloadWithQuestion(third), payloadWithQuestion(third)}
+	if end := batchEnd(pictures, 0); end != 2 {
+		t.Errorf("problems of a third of the limit: the batch ends at %d, want 2", end)
+	}
+
+	huge := []bulkProblemPayload{payloadWithQuestion(saveBatchBytes + 1), payloadWithQuestion(10)}
+	if end := batchEnd(huge, 0); end != 1 {
+		t.Errorf("a problem over the limit goes alone: the batch ends at %d, want 1", end)
+	}
+	if end := batchEnd(huge, 1); end != 2 {
+		t.Errorf("the next one: the batch ends at %d, want 2", end)
+	}
+}
+
+// The pictures of a problem are cut out of the text that db-service compares, but stay in the problem that is saved.
+func TestTheDuplicateCheckDoesNotSendThePicturesOfAProblem(t *testing.T) {
+	var sent []string
+	var mu sync.Mutex
+	db := &fakeDB{similar: func(question string) string {
+		mu.Lock()
+		sent = append(sent, question)
+		mu.Unlock()
+		return ""
+	}}
+	picture := `<img src="data:image/png;base64,AAAA" alt="Figure" style="width:100pt">`
+	result := &extraction.Result{Problems: []extraction.Extracted{
+		extracted(extraction.SubtypeIntegerType, "easy", "Look at "+picture+" and answer", []string{"5"}, nil, nil),
+	}}
+	handler := newSavingTestHandler(t, &fakeExtractor{result: result}, db)
+	jobID := readTwoProblems(t, handler)
+
+	saveBulkProblems(handler, jobID, saveFields())
+
+	if len(sent) != 1 || strings.Contains(sent[0], "<img") || !strings.Contains(sent[0], "Look at") || !strings.Contains(sent[0], "and answer") {
+		t.Errorf("the check was sent %q, want the words without the picture", sent)
+	}
+	created := db.createdProblems()
+	if len(created) != 1 || !strings.Contains(questionOf(created[0]), "<img") {
+		t.Errorf("the saved problem should keep its picture: %d created", len(created))
+	}
+}
+
+// A panic in the middle of a save must not make the problems it never reached vanish from what the page shows.
+func TestAPanicWhileSavingReportsTheProblemsNotReached(t *testing.T) {
+	handler, jobID := readProblems(t, 2, &fakeDB{})
+	snapshot, err := handler.jobs.BeginSave(jobID, bulkUploadOwner(httptest.NewRequest(http.MethodGet, "/", nil)))
+	if err != nil {
+		t.Fatalf("begin save: %v", err)
+	}
+	// problems with no text need no duplicate check, so the first call to db-service is the save, which panics here
+	empty := func() extraction.Extracted {
+		return extraction.Extracted{Problem: models.Problem{Subtype: extraction.SubtypeIntegerType, LangVersions: []models.LangVersion{{LangCode: "en"}}}}
+	}
+	problems := []extraction.Extracted{empty(), empty(), empty()}
+	handler.problemsService = nil
+	target := bulkSaveTarget{ChapterID: 12, CurriculumID: 1, GradeID: 10, SubjectID: 2}
+
+	handler.runBulkSave(jobID, problems, nil, target)
+
+	snapshot, _ = handler.jobs.Get(jobID, bulkUploadOwner(httptest.NewRequest(http.MethodGet, "/", nil)))
+	outcome, ok := snapshot.SaveOutcome.(bulkUploadSaved)
+	if !ok || outcome.Saved != 0 || len(outcome.Failed) != 3 {
+		t.Fatalf("outcome = %+v, want the 3 problems reported as not saved", snapshot.SaveOutcome)
+	}
+	for index, failed := range outcome.Failed {
+		if failed.Number != index+1 || !strings.Contains(failed.Detail, "was not saved") {
+			t.Errorf("failed[%d] = %+v", index, failed)
+		}
+	}
+}

@@ -8,8 +8,11 @@ import (
 	"image/color"
 	"image/draw"
 	"image/png"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime/types"
@@ -542,5 +545,71 @@ func TestASolutionThatIsOnlyAFigureReachesTheProblem(t *testing.T) {
 	attachFigures(got, map[int]Figure{7: {Number: 7, Page: 7, PNG: []byte("png"), box: [4]float64{0, 0, 100, 50}}})
 	if solution := solutionOf(got[0]); !strings.Contains(solution, "<img ") || strings.Contains(solution, "[[") {
 		t.Errorf("the solution should be the picture: %q", solution)
+	}
+}
+
+// TestMain lets the test binary stand in for Python and pdftoppm, which Find runs as programs.
+func TestMain(m *testing.M) {
+	if os.Getenv("FIGURE_HELPER") == "1" {
+		runFigureHelper()
+		return
+	}
+	os.Exit(m.Run())
+}
+
+// runFigureHelper answers like pdftoppm when it is asked to draw a page (page 2 cannot be drawn), and like the layout
+// script otherwise: one figure on each of pages 1 to 3.
+func runFigureHelper() {
+	args := os.Args[1:]
+	if !slices.Contains(args, "-singlefile") {
+		_, _ = os.Stdout.WriteString(`{"kids":[
+			{"type":"picture","page number":1,"bounding box":[100,300,300,400]},
+			{"type":"picture","page number":2,"bounding box":[150,500,350,600]},
+			{"type":"picture","page number":3,"bounding box":[50,100,250,200]}]}`)
+		return
+	}
+	page, _ := strconv.Atoi(args[slices.Index(args, "-f")+1])
+	if page == 2 {
+		_, _ = os.Stderr.WriteString("cannot draw this page")
+		os.Exit(1)
+	}
+	blank := image.NewRGBA(image.Rect(0, 0, 1300, 1800))
+	var written bytes.Buffer
+	_ = png.Encode(&written, blank)
+	_ = os.WriteFile(args[len(args)-1]+".png", written.Bytes(), 0o600)
+}
+
+// One page that cannot be drawn costs only the figures of that page.
+func TestFindKeepsTheFiguresOfOtherPagesWhenOnePageCannotBeDrawn(t *testing.T) {
+	t.Setenv("FIGURE_HELPER", "1")
+	finder := &ODLFigureFinder{script: "layout", python: os.Args[0], ppm: os.Args[0]}
+
+	figures, err := finder.Find(context.Background(), []byte("%PDF-"))
+
+	if err != nil {
+		t.Fatalf("find: %v", err)
+	}
+	if len(figures) != 2 || figures[0].Page != 1 || figures[1].Page != 3 || figures[0].Number != 1 || figures[1].Number != 2 {
+		t.Errorf("want the figures of pages 1 and 3, numbered 1 and 2: %+v", figures)
+	}
+}
+
+type countingLocator struct{ calls atomic.Int32 }
+
+func (l *countingLocator) Locate(context.Context, []byte) ([]Region, error) {
+	l.calls.Add(1)
+	return nil, nil
+}
+
+// A scanned page that could not be drawn has no picture to look at, so the model is not asked about it.
+func TestLocateOnScannedSkipsAPageThatWasNotDrawn(t *testing.T) {
+	locator := &countingLocator{}
+	finder := &ODLFigureFinder{locator: locator}
+	drawn := map[int]drawnPage{2: {png: []byte("page"), image: image.NewRGBA(image.Rect(0, 0, 10, 10))}}
+
+	finder.locateOnScanned(context.Background(), []int{1, 2}, drawn)
+
+	if calls := locator.calls.Load(); calls != 1 {
+		t.Errorf("the model was asked %d times, want once, for the page that was drawn", calls)
 	}
 }
