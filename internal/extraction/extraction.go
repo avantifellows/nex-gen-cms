@@ -73,7 +73,7 @@ type Extracted struct {
 // Rejected is a problem the model read that cannot be saved as it is, so that the people checking the upload
 // can see that something was left out and why.
 type Rejected struct {
-	Number  int    // its place among the problems read from the pages, from 1
+	Number  int    // as printed in the PDF, or its place among the problems read from the pages when it has none
 	Pages   string // the pages it was read from, set when the PDF is read in chunks
 	Reason  string
 	Preview string

@@ -62,3 +62,16 @@ func TestWithSubtype(t *testing.T) {
 		t.Errorf("the original was changed: %q", original.Problem.Subtype)
 	}
 }
+
+func TestRejectedProblemIsNumberedAsPrintedInThePDF(t *testing.T) {
+	out := output{Problems: []problemOutput{
+		{Number: "Q41.", Question: "", Subtype: SubtypeIntegerType, Difficulty: "easy"},
+		{Number: "", Question: "", Subtype: SubtypeIntegerType, Difficulty: "easy"},
+	}}
+
+	rejected := buildResult(out, testTaxonomy).Rejected
+
+	if len(rejected) != 2 || rejected[0].Number != 41 || rejected[1].Number != 2 {
+		t.Errorf("rejected = %+v, want the printed number 41, then the place 2 for a problem with none", rejected)
+	}
+}

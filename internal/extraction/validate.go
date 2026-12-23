@@ -60,8 +60,13 @@ func buildResult(out output, taxonomy Taxonomy) *Result {
 	for index, raw := range out.Problems {
 		problem, reason := buildProblem(raw, topicIDs, skillIDs)
 		if reason != "" {
+			// the printed number, as the other rejections show, or the place among the problems when it has none
+			number := printedNumber(raw.Number)
+			if number == 0 {
+				number = index + 1
+			}
 			result.Rejected = append(result.Rejected, Rejected{
-				Number:  index + 1,
+				Number:  number,
 				Reason:  reason,
 				Preview: preview(raw.Question),
 			})
