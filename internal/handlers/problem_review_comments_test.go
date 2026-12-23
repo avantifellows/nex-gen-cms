@@ -48,7 +48,7 @@ func TestTagsBoxCanBeChangedFromOutside(t *testing.T) {
 		t.Fatalf("read input_tags.html: %v", err)
 	}
 	for _, want := range []string{"state.setTag = function (tag, present)", "state.setLocked = function (tag, locked)", "!state.locked.has(t)) {",
-		"window.setTagLockForSection = function (root, tag, locked)", "if (!state.locked.has(state.tags[state.tags.length - 1]))", "window.setTagForSection = function (root, tag, present)"} {
+		"window.setTagLockForSection = function (root, tag, locked)", "state.tags = [...state.tags.filter(tag => state.locked.has(tag)), ...state.tags.filter(tag => !state.locked.has(tag))];", "if (!state.locked.has(state.tags[state.tags.length - 1]))", "window.setTagForSection = function (root, tag, present)"} {
 		if !strings.Contains(string(content), want) {
 			t.Errorf("input_tags.html lacks %q", want)
 		}

@@ -69,6 +69,8 @@
             }
 
             function renderTags() {
+                // locked tags come first, so Backspace in the empty input always reaches an unlocked tag
+                state.tags = [...state.tags.filter(tag => state.locked.has(tag)), ...state.tags.filter(tag => !state.locked.has(tag))];
                 container.querySelectorAll('.chip').forEach(chip => chip.remove());
                 state.tags.forEach(tag => {
                     const chip = document.createElement('span');
