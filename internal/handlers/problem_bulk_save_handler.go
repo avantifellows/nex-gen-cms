@@ -175,7 +175,7 @@ func (h *ProblemsHandler) BulkUploadSaveProgress(responseWriter http.ResponseWri
 		views.ExecuteTemplate(bulkUploadSavedTemplate, responseWriter, outcome, nil)
 		return
 	}
-	writeBulkUploadError(responseWriter, http.StatusNotFound, "Nothing is being saved. Press Save again.")
+	writeBulkUploadError(responseWriter, http.StatusNotFound, "Nothing is being saved. Upload the PDF again.")
 }
 
 const (
