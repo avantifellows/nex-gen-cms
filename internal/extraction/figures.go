@@ -191,13 +191,18 @@ func (f *ODLFigureFinder) Find(ctx context.Context, pdf []byte) ([]Figure, error
 	for page := range needed {
 		pageImage, err := f.drawPage(ctx, path, dir, page)
 		if err != nil {
-			return nil, err
+			// the figures of this page are described in words, and those of the other pages are still cropped
+			log.Printf("bulk upload: %v", err)
+			continue
 		}
 		drawn[page] = pageImage
 	}
 
 	found := figures[:0]
 	for _, figure := range figures {
+		if _, ok := drawn[figure.Page]; !ok {
+			continue
+		}
 		crop, err := cropFigure(drawn[figure.Page].image, figure.box)
 		if err != nil {
 			log.Printf("bulk upload: cropping figure %d on page %d: %v", figure.Number, figure.Page, err)
@@ -262,6 +267,9 @@ func (f *ODLFigureFinder) locateOnScanned(ctx context.Context, pages []int, draw
 					log.Printf("bulk upload: finding the figures of scanned page %d panicked: %v", page, recovered)
 				}
 			}()
+			if _, ok := drawn[page]; !ok {
+				return // the page could not be drawn
+			}
 			regions, err := f.locator.Locate(ctx, drawn[page].png)
 			if err != nil {
 				log.Printf("bulk upload: finding the figures of scanned page %d: %v", page, err)
