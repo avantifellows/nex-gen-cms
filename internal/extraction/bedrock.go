@@ -187,6 +187,12 @@ func (e *BedrockExtractor) send(ctx context.Context, input *bedrockruntime.Conve
 		return "", fmt.Errorf("asking Amazon Bedrock to read the PDF: %w", err)
 	}
 
+	// logged first: a call that was stopped is billed too
+	if output.Usage != nil {
+		log.Printf("bulk upload: model=%s input_tokens=%d output_tokens=%d", e.modelID,
+			aws.ToInt32(output.Usage.InputTokens), aws.ToInt32(output.Usage.OutputTokens))
+	}
+
 	switch output.StopReason {
 	case types.StopReasonContentFiltered, types.StopReasonGuardrailIntervened:
 		return "", fmt.Errorf("%w: the model declined", ErrRefused)
@@ -212,11 +218,6 @@ func (e *BedrockExtractor) send(ctx context.Context, input *bedrockruntime.Conve
 			}
 		}
 		// anything else, such as the model's reasoning, is not part of the answer
-	}
-
-	if output.Usage != nil {
-		log.Printf("bulk upload: model=%s input_tokens=%d output_tokens=%d", e.modelID,
-			aws.ToInt32(output.Usage.InputTokens), aws.ToInt32(output.Usage.OutputTokens))
 	}
 	return text.String(), nil
 }
