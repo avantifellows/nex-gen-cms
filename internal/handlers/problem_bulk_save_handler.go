@@ -241,10 +241,6 @@ func (h *ProblemsHandler) runBulkSave(jobID string, problems []extraction.Extrac
 	slices.SortFunc(saved.Failed, func(a, b bulkUploadSkipped) int { return a.Number - b.Number })
 }
 
-// saveBatch sends payloads to db-service in one request. It returns the places of the ones that were not saved, with
-// why, or an empty map when all were. db-service saves what it can and names the entries that failed by their place
-// in the request. When the request itself fails, every entry failed: certainly so when db-service answered with an
-// error, and possibly not so when there was no answer (the request timed out), since db-service may have stored them.
 // batchEnd is where the batch that starts at payloads[start] ends: after saveBatchSize problems, or sooner when their
 // pictures would make the request longer than saveBatchBytes, which db-service refuses. A problem is never left out of
 // a batch for its size alone, so a batch has at least one.
@@ -261,6 +257,10 @@ func batchEnd(payloads []bulkProblemPayload, start int) int {
 	return end
 }
 
+// saveBatch sends payloads to db-service in one request. It returns the places of the ones that were not saved, with
+// why, or an empty map when all were. db-service saves what it can and names the entries that failed by their place
+// in the request. When the request itself fails, every entry failed: certainly so when db-service answered with an
+// error, and possibly not so when there was no answer (the request timed out), since db-service may have stored them.
 func (h *ProblemsHandler) saveBatch(payloads []bulkProblemPayload) (failed map[int]string) {
 	var outcome struct {
 		Failed []struct {
