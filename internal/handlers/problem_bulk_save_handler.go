@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -183,6 +184,8 @@ const (
 	// saveBatchSize is how many problems go to db-service in one request, so that no request is long and one that
 	// fails takes only its own problems with it.
 	saveBatchSize = 25
+	// saveBatchBytes is the most a request holds, well under the 8 MB that db-service reads from one request.
+	saveBatchBytes = 4 << 20
 )
 
 // runBulkSave checks the problems for duplicates, a few at a time, and sends the rest to db-service in batches. It
@@ -222,9 +225,9 @@ func (h *ProblemsHandler) runBulkSave(jobID string, problems []extraction.Extrac
 		}
 	}
 
-	for start := 0; start < len(payloads); start += saveBatchSize {
+	for start, end := 0, 0; start < len(payloads); start = end {
 		h.jobs.SaveProgress(jobID, "saving", start, len(payloads))
-		end := min(start+saveBatchSize, len(payloads))
+		end = batchEnd(payloads, start)
 		failed := h.saveBatch(payloads[start:end])
 		for offset := range payloads[start:end] {
 			accounted[numbers[start+offset]-1] = true
@@ -242,6 +245,22 @@ func (h *ProblemsHandler) runBulkSave(jobID string, problems []extraction.Extrac
 // why, or an empty map when all were. db-service saves what it can and names the entries that failed by their place
 // in the request. When the request itself fails, every entry failed: certainly so when db-service answered with an
 // error, and possibly not so when there was no answer (the request timed out), since db-service may have stored them.
+// batchEnd is where the batch that starts at payloads[start] ends: after saveBatchSize problems, or sooner when their
+// pictures would make the request longer than saveBatchBytes, which db-service refuses. A problem is never left out of
+// a batch for its size alone, so a batch has at least one.
+func batchEnd(payloads []bulkProblemPayload, start int) int {
+	size, end := 0, start
+	for end < len(payloads) && end-start < saveBatchSize {
+		encoded, err := json.Marshal(payloads[end])
+		if err == nil && end > start && size+len(encoded) > saveBatchBytes {
+			break
+		}
+		size += len(encoded)
+		end++
+	}
+	return end
+}
+
 func (h *ProblemsHandler) saveBatch(payloads []bulkProblemPayload) (failed map[int]string) {
 	var outcome struct {
 		Failed []struct {
