@@ -1,0 +1,242 @@
+{
+  "_note": "DRAFT for human review. Answers are copied from each PDF's printed key (option numbers or letters as printed). Fields: n = printed problem number, type, options = number of options (null for numerical), answer, figure = problem needs a diagram, key = a phrase the extracted stem must contain (loose check).",
+  "pdfs": {
+    "1.Scanned.pdf": {
+      "pages": 3,
+      "notes": "Physics, Centre of Mass DPP 1.1. Phone scan with skew and shadows. Page 1 starts with a chapter title page, not a problem. Questions 1-5 are on page 1, 6-14 on page 2, 14-16 on page 3 (14 continues across the page break). Answer key is at the bottom of page 3 and uses letters.",
+      "problems": [
+        {
+          "n": 1,
+          "type": "single_correct",
+          "options": 4,
+          "answer": "c",
+          "figure": true,
+          "key": "Five uniform circular plates"
+        },
+        {
+          "n": 2,
+          "type": "single_correct",
+          "options": 4,
+          "answer": "a",
+          "figure": true,
+          "key": "density of the material of a square plate"
+        },
+        {
+          "n": 3,
+          "type": "single_correct",
+          "options": 4,
+          "answer": "d",
+          "figure": true,
+          "key": "Four particles of mass"
+        },
+        {
+          "n": 4,
+          "type": "single_correct",
+          "options": 4,
+          "answer": "a",
+          "figure": true,
+          "key": "wire of uniform cross-section is bent"
+        },
+        {
+          "n": 5,
+          "type": "single_correct",
+          "options": 4,
+          "answer": "b",
+          "figure": true,
+          "key": "three rods of length"
+        },
+        {
+          "n": 6,
+          "type": "single_correct",
+          "options": 4,
+          "answer": "d",
+          "figure": true,
+          "key": "homogeneous plate PQRST"
+        },
+        {
+          "n": 7,
+          "type": "single_correct",
+          "options": 4,
+          "answer": "c",
+          "figure": true,
+          "key": "Eight solid uniform cubes"
+        },
+        {
+          "n": 8,
+          "type": "single_correct",
+          "options": 4,
+          "answer": "b",
+          "figure": true,
+          "key": "L-shaped shaded piece"
+        },
+        {
+          "n": 9,
+          "type": "single_correct",
+          "options": 4,
+          "answer": "c",
+          "figure": true,
+          "key": "circular disc of radius 4R"
+        },
+        {
+          "n": 10,
+          "type": "single_correct",
+          "options": 4,
+          "answer": "c",
+          "figure": true,
+          "key": "square hole"
+        },
+        {
+          "n": 11,
+          "type": "multi_correct",
+          "options": 4,
+          "answer": "a,b",
+          "figure": false,
+          "key": "certainly not at its centre"
+        },
+        {
+          "n": 12,
+          "type": "multi_correct",
+          "options": 4,
+          "answer": "c,d",
+          "figure": false,
+          "key": "centre of mass at the origin"
+        },
+        {
+          "n": 13,
+          "type": "numerical",
+          "options": null,
+          "answer": "3.33",
+          "figure": false,
+          "key": "distance of the COM"
+        },
+        {
+          "n": 14,
+          "type": "numerical",
+          "options": null,
+          "answer": "0.8",
+          "figure": false,
+          "key": "Two stars"
+        },
+        {
+          "n": 15,
+          "type": "numerical",
+          "options": null,
+          "answer": "1.0",
+          "figure": true,
+          "key": "linear mass density"
+        },
+        {
+          "n": 16,
+          "type": "numerical",
+          "options": null,
+          "answer": "55",
+          "figure": true,
+          "key": "maximum offset"
+        }
+      ]
+    },
+    "1.Word to word Readable.pdf": {
+      "pages": 8,
+      "notes": "Chemistry, Alcohols Phenols and Ethers, JEE Main 2026 question bank. Digital PDF with a watermark. Page 5 is blank except for the watermark (not a problem). Problems on pages 1-4 (Q1-Q11), answer key and solutions on pages 6-8. Numbers print as Q1..Q11 in the questions. Several reaction schemes and structures are drawn as pictures.",
+      "problems": [
+        {
+          "n": 1,
+          "type": "single_correct",
+          "options": 4,
+          "answer": "4",
+          "figure": true,
+          "key": "correct sequence of reagents"
+        },
+        {
+          "n": 2,
+          "type": "single_correct",
+          "options": 4,
+          "answer": "2",
+          "figure": false,
+          "key": "Match List - I with List - II",
+          "format": "matching"
+        },
+        {
+          "n": 3,
+          "type": "single_correct",
+          "options": 4,
+          "answer": "3",
+          "figure": false,
+          "key": "reactions which produce alcohol"
+        },
+        {
+          "n": 4,
+          "type": "single_correct",
+          "options": 4,
+          "answer": "1",
+          "figure": true,
+          "key": "at least one secondary alcohol",
+          "disputed_key": "printed key is (1) Three; my reading of structures suggests VI may also hold a secondary OH (4 compounds = option 3). Teacher to confirm."
+        },
+        {
+          "n": 5,
+          "type": "single_correct",
+          "options": 4,
+          "answer": "1",
+          "figure": true,
+          "key": "unsaturated ether on acidic hydrolysis",
+          "note": "Has a drawn reaction scheme (picture); gold corrected from false."
+        },
+        {
+          "n": 6,
+          "type": "single_correct",
+          "options": 4,
+          "answer": "2",
+          "figure": true,
+          "key": "cannot be prepared by"
+        },
+        {
+          "n": 7,
+          "type": "single_correct",
+          "options": 4,
+          "answer": "2",
+          "figure": false,
+          "key": "Statement I"
+        },
+        {
+          "n": 8,
+          "type": "single_correct",
+          "options": 4,
+          "answer": "1",
+          "figure": true,
+          "key": "mixed ether"
+        },
+        {
+          "n": 9,
+          "type": "single_correct",
+          "options": 4,
+          "answer": "4",
+          "figure": true,
+          "key": "INCORRECT statement",
+          "note": "Has a drawn reaction scheme (picture); gold corrected from false."
+        },
+        {
+          "n": 10,
+          "type": "single_correct",
+          "options": 4,
+          "answer": "3",
+          "figure": false,
+          "key": "hydroxyl groups"
+        },
+        {
+          "n": 11,
+          "type": "single_correct",
+          "options": 4,
+          "answer": "4",
+          "figure": true,
+          "key": "molar mass of x",
+          "note": "MCQ with 4 numerical options; stem says \"Numerical value\" but it is single-correct"
+        }
+      ]
+    }
+  },
+  "totals": {
+    "problems": 27,
+    "with_answer_key": 27
+  }
+}

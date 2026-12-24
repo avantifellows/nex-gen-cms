@@ -26,3 +26,7 @@ TODO.md
 # Screenshots captured while verifying changes — kept locally so they can be
 # attached to a PR, not committed to the repo.
 /verification-screenshots/
+
+# Benchmark outputs: model results, page pictures and the report, kept locally
+/benchmark-results/
+/benchmark-run.log

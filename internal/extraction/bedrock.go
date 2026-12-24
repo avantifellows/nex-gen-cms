@@ -60,6 +60,9 @@ type BedrockExtractor struct {
 	// structured holds the answer to the schema in the request itself. Claude takes either this or citations, not
 	// both, so it is off unless asked for, and the schema is then given in the instructions and checked afterwards.
 	structured bool
+	// pagesAsImages sends the pages as pictures, at imageDPI, for a model that cannot read a PDF as a document.
+	pagesAsImages bool
+	imageDPI      int
 }
 
 // NewBedrockExtractor returns an extractor that calls Bedrock with the credentials of the server (its instance role
@@ -97,6 +100,9 @@ func newBedrockExtractor(client converser) *BedrockExtractor {
 		client: client, modelID: model, maxTokens: maxTokens,
 		citations:  switchedOn(citationsEnvVar, true),
 		structured: switchedOn(structuredEnvVar, false),
+
+		pagesAsImages: switchedOn(imagesEnvVar, false),
+		imageDPI:      imageDPI(),
 	}
 }
 
@@ -153,22 +159,15 @@ func (e *BedrockExtractor) Extract(ctx context.Context, pdf []byte, taxonomy Tax
 // extractInput builds the call: the instructions, then the PDF and what to do with it. The topic and skill ids can
 // only be ones of this chapter, and they are checked again afterwards.
 func (e *BedrockExtractor) extractInput(pdf []byte, taxonomy Taxonomy, scope Scope) (*bedrockruntime.ConverseInput, error) {
-	document := types.DocumentBlock{
-		Format: types.DocumentFormatPdf,
-		Name:   aws.String(documentName),
-		Source: &types.DocumentSourceMemberBytes{Value: pdf},
-	}
-	if e.citations {
-		document.Citations = &types.CitationsConfig{Enabled: aws.Bool(true)}
+	content, err := e.pdfBlocks(pdf)
+	if err != nil {
+		return nil, err
 	}
 	input := &bedrockruntime.ConverseInput{
 		ModelId: aws.String(e.modelID),
 		Messages: []types.Message{{
-			Role: types.ConversationRoleUser,
-			Content: []types.ContentBlock{
-				&types.ContentBlockMemberDocument{Value: document},
-				&types.ContentBlockMemberText{Value: userPrompt(taxonomy, scope)},
-			},
+			Role:    types.ConversationRoleUser,
+			Content: append(content, &types.ContentBlockMemberText{Value: userPrompt(taxonomy, scope)}),
 		}},
 		InferenceConfig: &types.InferenceConfiguration{MaxTokens: aws.Int32(e.maxTokens)},
 	}

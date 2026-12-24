@@ -1,0 +1,43 @@
+[
+  {
+    "name": "Haiku 5.5 (baseline, PDF)",
+    "id": "in.anthropic.claude-haiku-5-5",
+    "maxTokens": 32000,
+    "citations": true,
+    "asImages": false,
+    "inputPer1M": 0.11,
+    "outputPer1M": 0.55
+  },
+  {
+    "name": "Haiku 5.5 (page images)",
+    "id": "in.anthropic.claude-haiku-5-5",
+    "maxTokens": 32000,
+    "citations": false,
+    "asImages": true,
+    "imageDPI": 150,
+    "inputPer1M": 0.11,
+    "outputPer1M": 0.55
+  },
+  {
+    "name": "Qwen3 VL 235B (page images)",
+    "id": "qwen.qwen3-vl-235b-a22b",
+    "maxTokens": 8000,
+    "citations": false,
+    "asImages": true,
+    "imageDPI": 100,
+    "structured": true,
+    "inputPer1M": 0.62,
+    "outputPer1M": 3.13
+  },
+  {
+    "name": "Nova Lite (PDF)",
+    "id": "apac.amazon.nova-lite-v1:0",
+    "maxTokens": 8000,
+    "citations": false,
+    "asImages": false,
+    "inputPer1M": 0.071,
+    "outputPer1M": 0.284,
+    "structured": false,
+    "incompatible": "Not compatible with the current pipeline. Nova writes LaTeX backslashes unescaped inside JSON, and it does not support structured output (outputConfig), so most pages failed to parse. It would need a tool-use path in the extractor, which was not tried. Its scores are not shown."
+  }
+]
