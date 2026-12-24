@@ -403,7 +403,7 @@ func TestSavingUsesTheTypesChosenOnTheScreen(t *testing.T) {
 		t.Errorf("subtypes = %v, %v", created[0]["subtype"], created[1]["subtype"])
 	}
 	// a type that is not changed is saved as it was read
-	again := saveBulkProblems(handler, jobID, saveFields())
+	again := saveBulkProblems(handler, readTwoProblems(t, handler), saveFields())
 	if !strings.Contains(again.Body.String(), "Saved 2 problems") || db.createdProblems()[2]["subtype"] != extraction.SubtypeMCQSingleAnswer {
 		t.Errorf("unchanged: %s", again.Body.String())
 	}
@@ -681,5 +681,34 @@ func TestAPanicWhileSavingReportsTheProblemsNotReached(t *testing.T) {
 		if failed.Number != index+1 || !strings.Contains(failed.Detail, "was not saved") {
 			t.Errorf("failed[%d] = %+v", index, failed)
 		}
+	}
+}
+
+// A job that was saved is not needed again, so it is dropped once the page has been told.
+func TestAJobIsDroppedOnceAllItsProblemsAreSaved(t *testing.T) {
+	handler := newSavingTestHandler(t, &fakeExtractor{result: twoProblems()}, &fakeDB{})
+	jobID := readTwoProblems(t, handler)
+	owner := bulkUploadOwner(asEditor(httptest.NewRequest(http.MethodGet, "/", nil)))
+
+	if got := saveBulkProblems(handler, jobID, saveFields()); !strings.Contains(got.Body.String(), "Saved 2 problems") {
+		t.Fatalf("body: %s", got.Body.String())
+	}
+
+	if _, ok := handler.jobs.Get(jobID, owner); ok {
+		t.Error("the job is still kept after all its problems were saved")
+	}
+}
+
+// A job is dropped when some problems could not be saved too, since the screen offers no second try.
+func TestAJobIsDroppedWhenSomeProblemsCouldNotBeSavedToo(t *testing.T) {
+	db := &fakeDB{failCreate: func(question string) bool { return question == "Second question" }}
+	handler := newSavingTestHandler(t, &fakeExtractor{result: twoProblems()}, db)
+	jobID := readTwoProblems(t, handler)
+	owner := bulkUploadOwner(asEditor(httptest.NewRequest(http.MethodGet, "/", nil)))
+
+	saveBulkProblems(handler, jobID, saveFields())
+
+	if _, ok := handler.jobs.Get(jobID, owner); ok {
+		t.Error("the job is still kept after the save ended")
 	}
 }

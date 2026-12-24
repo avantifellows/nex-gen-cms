@@ -173,6 +173,7 @@ func (h *ProblemsHandler) BulkUploadSaveProgress(responseWriter http.ResponseWri
 	}
 	if outcome, ok := snapshot.SaveOutcome.(bulkUploadSaved); ok {
 		views.ExecuteTemplate(bulkUploadSavedTemplate, responseWriter, outcome, nil)
+		h.jobs.Drop(jobID, bulkUploadOwner(request)) // the screen offers no second try, so the job is not needed
 		return
 	}
 	writeBulkUploadError(responseWriter, http.StatusNotFound, "Nothing is being saved. Upload the PDF again.")

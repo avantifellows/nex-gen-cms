@@ -320,6 +320,22 @@ func (j *Jobs) EndSave(id string, outcome any) {
 	found.mu.Unlock()
 }
 
+// Drop forgets a job that is not needed any more, such as one whose problems were all saved. A job being saved stays.
+func (j *Jobs) Drop(id, owner string) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	found, ok := j.jobs[id]
+	if !ok || found.owner != owner {
+		return
+	}
+	found.mu.Lock()
+	saving := found.saving
+	found.mu.Unlock()
+	if !saving {
+		delete(j.jobs, id)
+	}
+}
+
 func (j *Jobs) dropOldJobs() {
 	now := j.now()
 	for id, old := range j.jobs {
