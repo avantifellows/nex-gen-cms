@@ -10,6 +10,7 @@ import (
 	"log"
 	"regexp"
 	"strings"
+	"sort"
 	"sync"
 	"time"
 	"unicode"
@@ -36,6 +37,9 @@ const (
 	// jobKeepFor is how long a finished job stays available. A job older than three times this is dropped even if
 	// it never finished.
 	jobKeepFor = time.Hour
+
+	// maxFinishedJobs caps the finished jobs kept, oldest dropped first, since each holds its problems and figures.
+	maxFinishedJobs = 20
 )
 
 // ChunkState is where the reading of one chunk is.
@@ -323,6 +327,21 @@ func (j *Jobs) dropOldJobs() {
 		expired := !old.saving && ((old.finished && now.Sub(old.finishedAt) > j.keepFor) || now.Sub(old.created) > 3*j.keepFor)
 		old.mu.Unlock()
 		if expired {
+			delete(j.jobs, id)
+		}
+	}
+
+	var finished []string
+	for id, old := range j.jobs {
+		old.mu.Lock()
+		if old.finished && !old.saving {
+			finished = append(finished, id)
+		}
+		old.mu.Unlock()
+	}
+	if len(finished) > maxFinishedJobs {
+		sort.Slice(finished, func(a, b int) bool { return j.jobs[finished[a]].finishedAt.Before(j.jobs[finished[b]].finishedAt) })
+		for _, id := range finished[:len(finished)-maxFinishedJobs] {
 			delete(j.jobs, id)
 		}
 	}

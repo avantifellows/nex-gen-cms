@@ -372,3 +372,20 @@ func TestJobsStartRefusesWhileTooManyAreRunning(t *testing.T) {
 		t.Errorf("start after the reading finished: %v", err)
 	}
 }
+
+// Finished jobs hold their problems and figures, so only the newest few are kept.
+func TestFinishedJobsKeptAreCapped(t *testing.T) {
+	jobs := NewJobs(&scriptedExtractor{})
+	now := time.Now()
+	jobs.now = func() time.Time { return now }
+	for i := 0; i < maxFinishedJobs+5; i++ {
+		id := fmt.Sprint(i)
+		jobs.jobs[id] = &job{id: id, created: now, finished: true, finishedAt: now.Add(time.Duration(i) * time.Second)}
+	}
+
+	jobs.dropOldJobs()
+
+	if len(jobs.jobs) != maxFinishedJobs || jobs.jobs["4"] != nil || jobs.jobs["5"] == nil {
+		t.Errorf("kept %d jobs; want the newest %d", len(jobs.jobs), maxFinishedJobs)
+	}
+}
