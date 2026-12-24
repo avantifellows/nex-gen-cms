@@ -534,7 +534,7 @@ func TestASolutionThatIsOnlyAFigureReachesTheProblem(t *testing.T) {
 	problems := []Extracted{problemRead(t, "6")}
 	key := []KeyEntry{{Number: 6, Answers: []string{"(2)"}, Solution: "[[figure 7]]"}}
 
-	got, rejected := applyKey(problems, nil, key, testTaxonomy)
+	got, rejected := applyKey(problems, nil, key, testTaxonomy, false)
 	if len(got) != 1 || len(rejected) != 0 || !slices.Equal(answersOf(got[0]), []string{"2"}) {
 		t.Fatalf("the problem should get the answer: %+v %+v", got, rejected)
 	}

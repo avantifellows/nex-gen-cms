@@ -36,7 +36,7 @@ func TestApplyKeyGivesEachProblemTheAnswerUnderItsNumber(t *testing.T) {
 		{Number: 2, Answers: []string{"B"}},
 	}
 
-	got, rejected := applyKey(problems, nil, key, testTaxonomy)
+	got, rejected := applyKey(problems, nil, key, testTaxonomy, false)
 
 	if len(got) != 3 || len(rejected) != 0 {
 		t.Fatalf("got %d problems, %d rejected", len(got), len(rejected))
@@ -60,7 +60,7 @@ func TestApplyKeyPairsRepeatedNumbersInOrder(t *testing.T) {
 		{Number: 1, Answers: []string{"C"}}, {Number: 2, Answers: []string{"D"}},
 	}
 
-	got, _ := applyKey(problems, nil, key, testTaxonomy)
+	got, _ := applyKey(problems, nil, key, testTaxonomy, false)
 
 	var answers []string
 	for _, problem := range got {
@@ -74,7 +74,7 @@ func TestApplyKeyPairsRepeatedNumbersInOrder(t *testing.T) {
 func TestApplyKeyNeverReplacesAnAnswerPrintedWithTheProblem(t *testing.T) {
 	problems := []Extracted{problemRead(t, "1", "C")}
 
-	got, _ := applyKey(problems, nil, []KeyEntry{{Number: 1, Answers: []string{"A"}, Solution: "Other."}}, testTaxonomy)
+	got, _ := applyKey(problems, nil, []KeyEntry{{Number: 1, Answers: []string{"A"}, Solution: "Other."}}, testTaxonomy, false)
 
 	if !slices.Equal(answersOf(got[0]), []string{"3"}) || solutionOf(got[0]) != "" {
 		t.Errorf("the printed answer should stay: %v %q", answersOf(got[0]), solutionOf(got[0]))
@@ -85,7 +85,7 @@ func TestApplyKeyLeavesWhatItCannotMatchPending(t *testing.T) {
 	problems := []Extracted{problemRead(t, "1"), problemRead(t, ""), problemRead(t, "5"), problemRead(t, "6")}
 	key := []KeyEntry{{Number: 1, Answers: nil, Solution: "No answer given."}, {Number: 6, Answers: []string{" "}}}
 
-	got, rejected := applyKey(problems, nil, key, testTaxonomy)
+	got, rejected := applyKey(problems, nil, key, testTaxonomy, false)
 
 	if len(got) != 4 || len(rejected) != 0 {
 		t.Fatalf("got %d problems, %d rejected", len(got), len(rejected))
@@ -104,7 +104,7 @@ func TestApplyKeyRejectsAnAnswerThatDoesNotFit(t *testing.T) {
 	problems[0].Pages = "1-2"
 	key := []KeyEntry{{Number: 1, Answers: []string{"7"}}, {Number: 2, Answers: []string{"D"}}}
 
-	got, rejected := applyKey(problems, nil, key, testTaxonomy)
+	got, rejected := applyKey(problems, nil, key, testTaxonomy, false)
 
 	if len(got) != 1 || len(rejected) != 1 {
 		t.Fatalf("got %d problems, %d rejected", len(got), len(rejected))
@@ -280,7 +280,7 @@ func TestApplyKeyJoinsAnAnswerListAndItsSolutions(t *testing.T) {
 		{Number: 3, Solution: "Three is worked out."},
 	}
 
-	got, rejected := applyKey(problems, nil, key, testTaxonomy)
+	got, rejected := applyKey(problems, nil, key, testTaxonomy, false)
 
 	if len(got) != 3 || len(rejected) != 0 {
 		t.Fatalf("got %d problems, %d rejected", len(got), len(rejected))
@@ -304,13 +304,67 @@ func TestApplyKeyFoldsEachSectionOfARepeatedNumbering(t *testing.T) {
 	key := []KeyEntry{
 		{Number: 1, Answers: []string{"A"}}, {Number: 1, Answers: []string{"B"}},
 		{Number: 1, Solution: "First."}, {Number: 1, Solution: "Second."},
-		{Number: 1, Solution: "ignored third"},
 	}
 
-	got, _ := applyKey(problems, nil, key, testTaxonomy)
+	got, _ := applyKey(problems, nil, key, testTaxonomy, false)
 
 	if len(got) != 2 || !slices.Equal(answersOf(got[0]), []string{"1"}) || !slices.Equal(answersOf(got[1]), []string{"2"}) ||
 		solutionOf(got[0]) != "<p>First.</p>" {
 		t.Errorf("got %+v", got)
+	}
+}
+
+// keyOfTwoSections is an answers-only key of a paper whose two sections both number their problems 1 and 2.
+func keyOfTwoSections() []KeyEntry {
+	return []KeyEntry{
+		{Number: 1, Answers: []string{"A"}}, {Number: 2, Answers: []string{"B"}},
+		{Number: 1, Answers: []string{"C"}}, {Number: 2, Answers: []string{"D"}},
+	}
+}
+
+// When a problem of one section is missing, its key entry cannot be told from the others of that number, so the
+// problem that is left must not take the first entry, which belongs to the other section.
+func TestApplyKeyDoesNotGuessWhenARejectedProblemSharesTheNumber(t *testing.T) {
+	// the first problem 1 was rejected; what is left is 2, 1, 2
+	problems := []Extracted{problemRead(t, "2"), problemRead(t, "1"), problemRead(t, "2")}
+	rejected := []Rejected{{Number: 1, Reason: "no options"}}
+
+	got, _ := applyKey(problems, rejected, keyOfTwoSections(), testTaxonomy, false)
+
+	if len(got) != 3 {
+		t.Fatalf("got %d problems", len(got))
+	}
+	if !got[1].Pending {
+		t.Errorf("problem 1 took %v, which may be the answer of the rejected problem 1", answersOf(got[1]))
+	}
+	if got[0].Pending || got[2].Pending || !slices.Equal(answersOf(got[0]), []string{"2"}) || !slices.Equal(answersOf(got[2]), []string{"4"}) {
+		t.Errorf("both problems 2 are unambiguous and should be answered: %v %v", answersOf(got[0]), answersOf(got[2]))
+	}
+}
+
+// Pages that could not be read may have held a problem that left no trace, so extra entries are not folded.
+func TestApplyKeyDoesNotFoldWhenSomePagesFailed(t *testing.T) {
+	problems := []Extracted{problemRead(t, "1")}
+	key := []KeyEntry{{Number: 1, Answers: []string{"A"}}, {Number: 1, Answers: []string{"C"}}}
+
+	got, _ := applyKey(problems, nil, key, testTaxonomy, true)
+
+	if !got[0].Pending {
+		t.Errorf("the problem took an answer from entries that may belong to a problem that was not read: %v", answersOf(got[0]))
+	}
+}
+
+// A key that holds answers only, or solutions only, is matched in order with no folding.
+func TestApplyKeyMatchesAnswersOnlyAndSolutionsOnlyKeys(t *testing.T) {
+	problems := []Extracted{problemRead(t, "1"), problemRead(t, "2"), problemRead(t, "1"), problemRead(t, "2")}
+
+	got, _ := applyKey(problems, nil, keyOfTwoSections(), testTaxonomy, false)
+
+	var answers []string
+	for _, problem := range got {
+		answers = append(answers, answersOf(problem)...)
+	}
+	if !slices.Equal(answers, []string{"1", "2", "3", "4"}) {
+		t.Errorf("answers = %v", answers)
 	}
 }

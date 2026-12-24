@@ -15,21 +15,31 @@ const solveBatchSize = 4
 // entries are paired in the order they appear: the second problem numbered 1 gets the second entry numbered 1,
 // so a paper whose numbering starts again in each section is still matched. An answer that does not fit its
 // problem is not hidden; the problem is listed as rejected, with the reason.
-func applyKey(problems []Extracted, rejected []Rejected, key []KeyEntry, taxonomy Taxonomy) ([]Extracted, []Rejected) {
+func applyKey(problems []Extracted, rejected []Rejected, key []KeyEntry, taxonomy Taxonomy, incomplete bool) ([]Extracted, []Rejected) {
 	entries := map[int][]KeyEntry{}
 	for _, entry := range key {
 		entries[entry.Number] = append(entries[entry.Number], entry)
 	}
-	// a key is often printed twice: as a list of answers, then again with a worked solution for each. Both give
-	// entries with the same number, and the problem has to get what is in either, not only the first.
 	problemsNumbered := map[int]int{}
 	for _, problem := range problems {
 		problemsNumbered[problem.Number]++
 	}
+	leftOut := map[int]bool{} // numbers of problems that were read but rejected
+	for _, gone := range rejected {
+		leftOut[gone.Number] = true
+	}
+	// extra entries are a key printed twice or a missing problem, which look alike; only a clean multiple is folded,
+	// else the model answers rather than a problem taking another section's entry
 	for number, found := range entries {
-		if wanted := problemsNumbered[number]; wanted > 0 && len(found) > wanted {
-			entries[number] = foldEntries(found, wanted)
+		wanted := problemsNumbered[number]
+		if wanted == 0 || len(found) <= wanted {
+			continue
 		}
+		if incomplete || leftOut[number] || len(found)%wanted != 0 {
+			delete(entries, number)
+			continue
+		}
+		entries[number] = foldEntries(found, wanted)
 	}
 
 	seen := map[int]int{} // how many problems of each number have been met

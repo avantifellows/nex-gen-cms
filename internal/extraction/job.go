@@ -362,7 +362,7 @@ func (j *Jobs) run(running *job, pdf []byte) {
 	// the answers are in the PDF next to the problems, or in a key somewhere else in it, and only what is still
 	// without an answer is worked out by the model
 	problems, rejected, key := running.merge()
-	problems, rejected = applyKey(problems, rejected, key, running.taxonomy)
+	problems, rejected = applyKey(problems, rejected, key, running.taxonomy, running.hasFailedChunk())
 	problems, rejected = j.solve(running, problems, rejected)
 	attachFigures(problems, running.figures)
 	running.figures = nil
@@ -440,6 +440,18 @@ func (r *job) chunkDone(index int, result *Result, err error) {
 	}
 	r.chunks[index].State = ChunkDone
 	r.results[index] = result
+}
+
+// hasFailedChunk says whether some pages could not be read, so that problems may be missing from what was read.
+func (r *job) hasFailedChunk() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, chunk := range r.chunks {
+		if chunk.State == ChunkFailed {
+			return true
+		}
+	}
+	return false
 }
 
 // merge puts together what the chunks read, in page order. A problem that is the same as one already read, in its
