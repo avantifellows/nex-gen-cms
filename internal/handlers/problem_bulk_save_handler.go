@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -248,14 +247,33 @@ func (h *ProblemsHandler) runBulkSave(jobID string, problems []extraction.Extrac
 func batchEnd(payloads []bulkProblemPayload, start int) int {
 	size, end := 0, start
 	for end < len(payloads) && end-start < saveBatchSize {
-		encoded, err := json.Marshal(payloads[end])
-		if err == nil && end > start && size+len(encoded) > saveBatchBytes {
+		estimate := payloadSize(payloads[end])
+		if end > start && size+estimate > saveBatchBytes {
 			break
 		}
-		size += len(encoded)
+		size += estimate
 		end++
 	}
 	return end
+}
+
+// payloadSize estimates the bytes of a payload from the lengths of its texts, which hold the pictures, so that it is
+// not encoded just to be measured. The limit is well under what db-service takes, which leaves room for the escaping.
+func payloadSize(payload bulkProblemPayload) int {
+	size := 1 << 10 // the fields that are not text
+	for _, version := range payload.LangVersions {
+		size += len(version.MetaData.Question)
+		for _, option := range version.MetaData.Options {
+			size += len(option)
+		}
+		for _, answer := range version.MetaData.Answers {
+			size += len(answer)
+		}
+		for _, solution := range version.MetaData.Solutions {
+			size += len(solution.Value)
+		}
+	}
+	return size
 }
 
 // saveBatch sends payloads to db-service in one request. It returns the places of the ones that were not saved, with
