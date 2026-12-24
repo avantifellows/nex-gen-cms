@@ -233,7 +233,12 @@ func (h *ProblemsHandler) uploadBulkProblemsPDF(responseWriter http.ResponseWrit
 	}
 
 	// the reading goes on in the background, a few pages at a time, and the page asks how far it has got
-	jobID, err := h.jobs.Start(bulkUploadOwner(request), extraction.JobInfo{
+	owner := bulkUploadOwner(request)
+	if owner == "" {
+		writeBulkUploadError(responseWriter, http.StatusUnauthorized, "You are not signed in. Sign in and try again.")
+		return
+	}
+	jobID, err := h.jobs.Start(owner, extraction.JobInfo{
 		FileName: fileName, SizeBytes: header.Size,
 		Curriculum: int(curriculumID), Grade: int(gradeID), Subject: int(subjectID),
 	}, pdf, *taxonomy)

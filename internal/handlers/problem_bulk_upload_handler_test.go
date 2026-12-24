@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avantifellows/nex-gen-cms/internal/auth"
 	"github.com/avantifellows/nex-gen-cms/internal/constants"
 	"github.com/avantifellows/nex-gen-cms/internal/dto"
 	"github.com/avantifellows/nex-gen-cms/internal/extraction"
@@ -215,7 +216,7 @@ func postBulkUploadTo(t *testing.T, handler *ProblemsHandler, fields map[string]
 
 func askAboutBulkUpload(handler *ProblemsHandler, jobID string) *httptest.ResponseRecorder {
 	recorder := httptest.NewRecorder()
-	handler.BulkUploadProgress(recorder, httptest.NewRequest(http.MethodGet, "/chapter/bulk-upload/progress?job="+jobID, nil))
+	handler.BulkUploadProgress(recorder, asEditor(httptest.NewRequest(http.MethodGet, "/chapter/bulk-upload/progress?job="+jobID, nil)))
 	return recorder
 }
 
@@ -249,7 +250,7 @@ func postBulkUploadOnce(t *testing.T, handler *ProblemsHandler, fields map[strin
 		t.Fatalf("close writer: %v", err)
 	}
 
-	request := httptest.NewRequest(http.MethodPost, "/chapter/bulk-upload", &body)
+	request := asEditor(httptest.NewRequest(http.MethodPost, "/chapter/bulk-upload", &body))
 	request.Header.Set("Content-Type", writer.FormDataContentType())
 	recorder := httptest.NewRecorder()
 	handler.BulkUploadProblems(recorder, request)
@@ -711,5 +712,37 @@ func TestBulkUploadProgressRouteOnlyTakesGet(t *testing.T) {
 
 	if recorder.Code != http.StatusMethodNotAllowed {
 		t.Errorf("got status %d, want 405", recorder.Code)
+	}
+}
+
+// asEditor is the request as the editor middleware leaves it: with the claims of a signed-in editor.
+func asEditor(request *http.Request) *http.Request {
+	return request.WithContext(auth.WithSession(request.Context(), &auth.SessionClaims{Email: "editor@example.org"}))
+}
+
+// A request without the claims of a signed-in user is refused, so that no reading ever belongs to an empty owner.
+func TestBulkUploadRefusesARequestWithoutClaims(t *testing.T) {
+	handler := newBulkUploadTestHandler(t, &fakeExtractor{result: oneProblem()}, false)
+	if _, err := os.Stat("web/html"); err != nil {
+		t.Chdir("../..")
+	}
+	constants.InitRuntimeConstant()
+
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	for name, value := range validBulkUploadFields() {
+		_ = writer.WriteField(name, value)
+	}
+	part, _ := writer.CreateFormFile(bulkUploadFormField, "paper.pdf")
+	_, _ = part.Write(pdfBytes(1024))
+	_ = writer.Close()
+	request := httptest.NewRequest(http.MethodPost, "/chapter/bulk-upload", &body)
+	request.Header.Set("Content-Type", writer.FormDataContentType())
+	recorder := httptest.NewRecorder()
+
+	handler.BulkUploadProblems(recorder, request)
+
+	if recorder.Code != http.StatusUnauthorized {
+		t.Errorf("got status %d, want 401: %s", recorder.Code, recorder.Body.String())
 	}
 }

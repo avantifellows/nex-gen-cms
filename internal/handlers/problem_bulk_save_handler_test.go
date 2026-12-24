@@ -155,7 +155,7 @@ func twoProblems() *extraction.Result {
 
 // startBulkSave presses Save: the answer is the progress bar, since the saving goes on in the background.
 func startBulkSave(handler *ProblemsHandler, jobID string, fields url.Values) *httptest.ResponseRecorder {
-	request := httptest.NewRequest(http.MethodPost, "/chapter/bulk-upload/save?job="+jobID, strings.NewReader(fields.Encode()))
+	request := asEditor(httptest.NewRequest(http.MethodPost, "/chapter/bulk-upload/save?job="+jobID, strings.NewReader(fields.Encode())))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	recorder := httptest.NewRecorder()
 	handler.SaveBulkUploadProblems(recorder, request)
@@ -164,7 +164,7 @@ func startBulkSave(handler *ProblemsHandler, jobID string, fields url.Values) *h
 
 func askSaveProgress(handler *ProblemsHandler, jobID string) *httptest.ResponseRecorder {
 	recorder := httptest.NewRecorder()
-	handler.BulkUploadSaveProgress(recorder, httptest.NewRequest(http.MethodGet, "/chapter/bulk-upload/save/progress?job="+jobID, nil))
+	handler.BulkUploadSaveProgress(recorder, asEditor(httptest.NewRequest(http.MethodGet, "/chapter/bulk-upload/save/progress?job="+jobID, nil)))
 	return recorder
 }
 
@@ -345,7 +345,7 @@ func TestSavingTheSameProblemsAtTheSameTimeIsRefused(t *testing.T) {
 	handler := newSavingTestHandler(t, &fakeExtractor{result: twoProblems()}, &fakeDB{})
 	jobID := readTwoProblems(t, handler)
 
-	if _, err := handler.jobs.BeginSave(jobID, ""); err != nil {
+	if _, err := handler.jobs.BeginSave(jobID, bulkUploadOwner(asEditor(httptest.NewRequest(http.MethodGet, "/", nil)))); err != nil {
 		t.Fatalf("first claim: %v", err)
 	}
 	if got := saveBulkProblems(handler, jobID, saveFields()); got.Code != http.StatusConflict {
@@ -658,7 +658,7 @@ func TestTheDuplicateCheckDoesNotSendThePicturesOfAProblem(t *testing.T) {
 // A panic in the middle of a save must not make the problems it never reached vanish from what the page shows.
 func TestAPanicWhileSavingReportsTheProblemsNotReached(t *testing.T) {
 	handler, jobID := readProblems(t, 2, &fakeDB{})
-	snapshot, err := handler.jobs.BeginSave(jobID, bulkUploadOwner(httptest.NewRequest(http.MethodGet, "/", nil)))
+	snapshot, err := handler.jobs.BeginSave(jobID, bulkUploadOwner(asEditor(httptest.NewRequest(http.MethodGet, "/", nil))))
 	if err != nil {
 		t.Fatalf("begin save: %v", err)
 	}
@@ -672,7 +672,7 @@ func TestAPanicWhileSavingReportsTheProblemsNotReached(t *testing.T) {
 
 	handler.runBulkSave(jobID, problems, nil, target)
 
-	snapshot, _ = handler.jobs.Get(jobID, bulkUploadOwner(httptest.NewRequest(http.MethodGet, "/", nil)))
+	snapshot, _ = handler.jobs.Get(jobID, bulkUploadOwner(asEditor(httptest.NewRequest(http.MethodGet, "/", nil))))
 	outcome, ok := snapshot.SaveOutcome.(bulkUploadSaved)
 	if !ok || outcome.Saved != 0 || len(outcome.Failed) != 3 {
 		t.Fatalf("outcome = %+v, want the 3 problems reported as not saved", snapshot.SaveOutcome)
