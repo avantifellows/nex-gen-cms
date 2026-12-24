@@ -245,7 +245,11 @@ func (h *ProblemsHandler) uploadBulkProblemsPDF(responseWriter http.ResponseWrit
 		writeBulkUploadError(responseWriter, status, message)
 		return
 	}
-	snapshot, _ := h.jobs.Get(jobID, bulkUploadOwner(request))
+	snapshot, ok := h.jobs.Get(jobID, bulkUploadOwner(request))
+	if !ok {
+		writeBulkUploadError(responseWriter, http.StatusInternalServerError, "The PDF could not be read. Try uploading it again.")
+		return
+	}
 	renderBulkUploadSnapshot(responseWriter, snapshot)
 }
 
