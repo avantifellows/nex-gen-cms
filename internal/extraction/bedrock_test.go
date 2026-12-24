@@ -796,13 +796,31 @@ func TestSolveAnswersQuestionsAsText(t *testing.T) {
 	if !slices.Equal(worked[0].Answers, []string{"B"}) || worked[0].Solution != "One." || !slices.Equal(worked[1].Answers, []string{"3"}) {
 		t.Errorf("answers are not in the order asked: %+v", worked)
 	}
-	for _, want := range []string{"Pick one.", "B. y", "How many?", "JSON schema"} {
+	for _, want := range []string{"Pick one.", "B. y", "How many?"} {
 		if !strings.Contains(sent.body, want) {
 			t.Errorf("the request is missing %q: %s", want, sent.body)
 		}
 	}
 	if sent.document() != nil {
 		t.Errorf("no PDF should be sent to work out answers")
+	}
+	// no PDF means no citations, so the schema is enforced even though the PDF call keeps it in the instructions
+	if sent.input.OutputConfig == nil || strings.Contains(sent.body, "Answer with one JSON object") {
+		t.Errorf("the answers should be held to their schema by the request: %+v", sent.input.OutputConfig)
+	}
+}
+
+// A model that reads without citations and without an enforced schema, such as Nova, is asked in the instructions.
+func TestSolveKeepsTheSchemaInTheInstructionsForAModelThatCannotEnforceIt(t *testing.T) {
+	t.Setenv(citationsEnvVar, "off")
+	extractor, sent := extractorReturning(t, replyWith(t, "stop", `{"answers":[]}`))
+
+	if _, err := extractor.Solve(context.Background(), []Question{{Subtype: SubtypeIntegerType, Text: "a"}}); err != nil {
+		t.Fatalf("solve: %v", err)
+	}
+
+	if sent.input.OutputConfig != nil || !strings.Contains(sent.body, "Answer with one JSON object") {
+		t.Errorf("the schema should be in the instructions: %+v", sent.input.OutputConfig)
 	}
 }
 
@@ -847,4 +865,31 @@ func TestSolveSendsLongListsInBatches(t *testing.T) {
 	if err != nil || fake.calls != 2 || len(worked) != 6 || len(worked[5].Answers) != 1 {
 		t.Errorf("requests %d, worked %d, err %v", fake.calls, len(worked), err)
 	}
+}
+
+// Bedrock refuses an enforced schema whose arrays have a minimum other than 0 or 1, or a maximum, so the schemas that
+// are enforced must not have them; what the model returns is checked in code instead.
+func TestEnforcedSchemasHaveNoArrayLimitsBedrockRefuses(t *testing.T) {
+	var walk func(path string, node any)
+	walk = func(path string, node any) {
+		switch value := node.(type) {
+		case map[string]any:
+			if min, ok := value["minItems"]; ok && min != 0 && min != 1 {
+				t.Errorf("%s: minItems %v is not accepted", path, min)
+			}
+			if _, ok := value["maxItems"]; ok {
+				t.Errorf("%s: maxItems is not accepted", path)
+			}
+			for key, child := range value {
+				walk(path+"."+key, child)
+			}
+		case orderedProperties:
+			for _, property := range value {
+				walk(path+"."+property.name, property.schema)
+			}
+		}
+	}
+	walk("solve", solveSchema())
+	walk("locate", locateSchema())
+	walk("problems", outputSchema(testTaxonomy))
 }

@@ -112,10 +112,10 @@ func switchedOn(name string, byDefault bool) bool {
 	return byDefault
 }
 
-// answerFormat gives the call its schema: in the request when the model is asked to enforce it, otherwise at the end
-// of the instructions. It returns the instructions to use.
-func (e *BedrockExtractor) answerFormat(input *bedrockruntime.ConverseInput, schema map[string]any, instructions string) (string, error) {
-	if !e.structured {
+// answerFormat gives the call its schema: in the request when enforce is set, otherwise at the end of the
+// instructions. It returns the instructions to use.
+func (e *BedrockExtractor) answerFormat(input *bedrockruntime.ConverseInput, schema map[string]any, instructions string, enforce bool) (string, error) {
+	if !enforce {
 		instruction, err := schemaInstruction(schema)
 		return instructions + instruction, err
 	}
@@ -131,6 +131,10 @@ func (e *BedrockExtractor) answerFormat(input *bedrockruntime.ConverseInput, sch
 	}}
 	return instructions, nil
 }
+
+// enforcesWithoutPDF is whether a call that sends no PDF holds the answer to its schema. Citations are what keeps the
+// schema out of the PDF call, and without a PDF there are none, so a model that reads with citations can be held to it.
+func (e *BedrockExtractor) enforcesWithoutPDF() bool { return e.structured || e.citations }
 
 // Extract sends the PDF to the model and checks what comes back against the taxonomy.
 func (e *BedrockExtractor) Extract(ctx context.Context, pdf []byte, taxonomy Taxonomy, scope Scope) (*Result, error) {
@@ -172,7 +176,7 @@ func (e *BedrockExtractor) extractInput(pdf []byte, taxonomy Taxonomy, scope Sco
 		}},
 		InferenceConfig: &types.InferenceConfiguration{MaxTokens: aws.Int32(e.maxTokens)},
 	}
-	instructions, err := e.answerFormat(input, outputSchema(taxonomy), systemPrompt)
+	instructions, err := e.answerFormat(input, outputSchema(taxonomy), systemPrompt, e.structured)
 	if err != nil {
 		return nil, fmt.Errorf("building the request: %w", err)
 	}
@@ -246,7 +250,7 @@ func (e *BedrockExtractor) solveBatch(ctx context.Context, questions []Question)
 		}},
 		InferenceConfig: &types.InferenceConfiguration{MaxTokens: aws.Int32(e.maxTokens)},
 	}
-	instructions, err := e.answerFormat(input, solveSchema(), solveSystemPrompt)
+	instructions, err := e.answerFormat(input, solveSchema(), solveSystemPrompt, e.enforcesWithoutPDF())
 	if err != nil {
 		return nil, fmt.Errorf("building the request: %w", err)
 	}
@@ -293,7 +297,7 @@ func (e *BedrockExtractor) Locate(ctx context.Context, page []byte) ([]Region, e
 		}},
 		InferenceConfig: &types.InferenceConfiguration{MaxTokens: aws.Int32(locateMaxTokens)},
 	}
-	instructions, err := e.answerFormat(input, locateSchema(), locateSystemPrompt)
+	instructions, err := e.answerFormat(input, locateSchema(), locateSystemPrompt, e.enforcesWithoutPDF())
 	if err != nil {
 		return nil, fmt.Errorf("building the request: %w", err)
 	}

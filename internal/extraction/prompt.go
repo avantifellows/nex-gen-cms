@@ -377,7 +377,7 @@ func locateSchema() map[string]any {
 		"required":             []string{"label", "box"},
 		"properties": orderedProperties{
 			{"label", map[string]any{"type": "string"}},
-			{"box", map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "minItems": 4, "maxItems": 4}},
+			{"box", map[string]any{"type": "array", "items": map[string]any{"type": "integer"}}}, // four numbers, checked in parseRegions
 		},
 	}
 	return map[string]any{
