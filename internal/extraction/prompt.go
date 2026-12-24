@@ -84,7 +84,7 @@ How to write the text fields ("question", "options", "solution"):
 - Never use dollar signs ($ or $$) around formulas, even if the PDF text has them: use \( and \) only.
 - Write a table or list of matched items as lines of plain text, one row per line.
 - Options carry no label: write "Newton", not "(A) Newton".
-- If the user lists figures with numbers, a figure is written as its marker, for example [[figure 3]], exactly as listed, at the place in the text where the figure appears. Do not describe a figure that has a marker in words.
+- If the user lists figures with numbers, a figure is written as its marker, for example [[figure 3]], exactly as listed, on a line of its own, as a paragraph by itself, placed after the paragraph it sits beside or below on the page and before the next one. Never put a marker inside a sentence, even when the picture is drawn beside that sentence. Do not describe a figure that has a marker in words.
 - If a problem depends on a diagram, graph or image that is not listed, and that you cannot write out in text, describe it briefly in square brackets where it appears, for example [Figure: a block on a slope inclined at 30 degrees], and set "has_figure" to true.
 
 Problem types ("subtype"):
@@ -140,7 +140,7 @@ func writeFigures(prompt *strings.Builder, scope Scope) {
 		}
 		prompt.WriteString("\n")
 	}
-	prompt.WriteString("Where a figure belongs to a problem, write its marker, exactly as listed, in that problem's text where the figure appears. A figure that is the solution of a problem, or part of it, in a solutions section or an answer key, is written as its marker in the \"solution\" of that answer-key entry. The number of an entry is often printed beside its picture, so the text that comes after a figure may begin with the number of the entry that the figure is the working of, such as \"9.\": then it belongs to that entry, not to the one before it. An option that is only a figure is just its marker. A picture that was found in several pieces is written as the markers of its pieces, one after the other. Write no marker that is not listed, and none for a figure that belongs to no problem.\n")
+	prompt.WriteString("Where a figure belongs to a problem, write its marker, exactly as listed, on a line of its own after the paragraph it sits beside or below on the page, never inside a sentence. A figure that is the solution of a problem, or part of it, in a solutions section or an answer key, is written as its marker in the \"solution\" of that answer-key entry. The number of an entry is often printed beside its picture, so the text that comes after a figure may begin with the number of the entry that the figure is the working of, such as \"9.\": then it belongs to that entry, not to the one before it. An option that is only a figure is just its marker. A picture that was found in several pieces is written as the markers of its pieces, one after the other. Write no marker that is not listed, and none for a figure that belongs to no problem.\n")
 }
 
 // writeScope tells the model which pages are its own when the PDF is only a part of a longer document, so that
