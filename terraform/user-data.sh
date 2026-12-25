@@ -22,10 +22,7 @@ log "Installing required packages"
 dnf update -y
 dnf install -y git nginx golang certbot python3-certbot-nginx firewalld
 
-# The bulk upload crops the figures of a PDF out of its pages: OpenDataLoader (Java + Python) says where the figures
-# are, and pdftoppm draws the pages. Without them PDFs are still read, but figures are only described in words.
-# The version is pinned (the one the figure cropping was tried with), so a new release is not installed unseen as root.
-# A failure here must not stop the boot, so the app itself is still deployed.
+# Figure cropping for the bulk upload (OpenDataLoader needs Java, pdftoppm draws pages); version pinned, a failure must not stop the boot
 log "Installing figure cropping tools (Java, poppler, OpenDataLoader)"
 dnf install -y java-17-amazon-corretto-headless poppler-utils python3-pip || log "figure tools: dnf install failed; continuing"
 python3 -m pip install opendataloader-pdf==1.8.1 || log "figure tools: pip install failed; continuing"
@@ -183,6 +180,23 @@ systemctl daemon-reload
 systemctl enable "$SERVICE_NAME"
 systemctl restart "$SERVICE_NAME"
 
+# Bulk upload takes a PDF of up to 20 MB, so nginx must accept a body above its 1 MB default on this one path
+BULK_UPLOAD_LOCATION=$(cat << 'LOC'
+    location = /chapter/bulk-upload {
+        client_max_body_size 25m;
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_http_version 1.1;
+        proxy_intercept_errors on;
+    }
+LOC
+)
+
 # Configure nginx - check if SSL certificates exist
 log "Configuring nginx"
 
@@ -227,22 +241,7 @@ server {
     gzip on;
     gzip_types text/plain text/css application/json application/javascript text/xml application/xml application/xml+rss text/javascript;
 
-    # Bulk upload: the app takes a PDF of up to 20 MB (21 MB with the form around it) and answers a bigger one
-    # with a message the page shows. client_max_body_size is set above that on purpose: nginx would otherwise
-    # refuse anything over 1 MB, and its own error page is not one the page shows. The reading of the PDF goes on
-    # in the background, so this request itself is short and needs no longer timeout.
-    location = /chapter/bulk-upload {
-        client_max_body_size 25m;
-        proxy_pass http://127.0.0.1:8080;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-        proxy_buffering off;
-        proxy_request_buffering off;
-        proxy_http_version 1.1;
-        proxy_intercept_errors on;
-    }
+$BULK_UPLOAD_LOCATION
 
     # Proxy to the Go application
     location / {
@@ -270,22 +269,7 @@ server {
         root /var/www/html;
     }
 
-    # Bulk upload: the app takes a PDF of up to 20 MB (21 MB with the form around it) and answers a bigger one
-    # with a message the page shows. client_max_body_size is set above that on purpose: nginx would otherwise
-    # refuse anything over 1 MB, and its own error page is not one the page shows. The reading of the PDF goes on
-    # in the background, so this request itself is short and needs no longer timeout.
-    location = /chapter/bulk-upload {
-        client_max_body_size 25m;
-        proxy_pass http://127.0.0.1:8080;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-        proxy_buffering off;
-        proxy_request_buffering off;
-        proxy_http_version 1.1;
-        proxy_intercept_errors on;
-    }
+$BULK_UPLOAD_LOCATION
 
     # Proxy to the Go application (HTTP-only until SSL is set up)
     location / {
@@ -374,22 +358,7 @@ server {
     gzip on;
     gzip_types text/plain text/css application/json application/javascript text/xml application/xml application/xml+rss text/javascript;
 
-    # Bulk upload: the app takes a PDF of up to 20 MB (21 MB with the form around it) and answers a bigger one
-    # with a message the page shows. client_max_body_size is set above that on purpose: nginx would otherwise
-    # refuse anything over 1 MB, and its own error page is not one the page shows. The reading of the PDF goes on
-    # in the background, so this request itself is short and needs no longer timeout.
-    location = /chapter/bulk-upload {
-        client_max_body_size 25m;
-        proxy_pass http://127.0.0.1:8080;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-        proxy_buffering off;
-        proxy_request_buffering off;
-        proxy_http_version 1.1;
-        proxy_intercept_errors on;
-    }
+$BULK_UPLOAD_LOCATION
 
     # Proxy to the Go application
     location / {
