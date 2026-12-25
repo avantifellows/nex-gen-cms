@@ -88,13 +88,15 @@ type TestsHandler struct {
 	curriculumsService *services.Service[models.Curriculum]
 	gradesService      *services.Service[models.Grade]
 	examsService       *services.Service[models.Exam]
+	chaptersService    *services.Service[models.Chapter]
 	pdfStore           *storage.PdfStore
 }
 
 func NewTestsHandler(testsService *services.Service[models.Test], subjectsService *services.Service[models.Subject],
 	problemsService *services.Service[models.Problem], testRulesService *services.Service[models.TestRule],
 	curriculumsService *services.Service[models.Curriculum], gradesService *services.Service[models.Grade],
-	examsService *services.Service[models.Exam], pdfStore *storage.PdfStore) *TestsHandler {
+	examsService *services.Service[models.Exam], chaptersService *services.Service[models.Chapter],
+	pdfStore *storage.PdfStore) *TestsHandler {
 	return &TestsHandler{
 		testsService:       testsService,
 		subjectsService:    subjectsService,
@@ -103,6 +105,7 @@ func NewTestsHandler(testsService *services.Service[models.Test], subjectsServic
 		curriculumsService: curriculumsService,
 		gradesService:      gradesService,
 		examsService:       examsService,
+		chaptersService:    chaptersService,
 		pdfStore:           pdfStore,
 	}
 }
@@ -820,6 +823,11 @@ func (h *TestsHandler) CreateTest(responseWriter http.ResponseWriter, request *h
 		return
 	}
 
+	if err := testObj.TypeParams.ValidateMarks(); err != nil {
+		http.Error(responseWriter, err.Error(), http.StatusBadRequest)
+		return
+	}
+
 	_, err = h.testsService.AddObject(testObj, testsKey, resourcesEndPoint)
 	if err != nil {
 		handlerutils.WriteRemoteAPIError(responseWriter, "Error adding test", err)
@@ -897,6 +905,11 @@ func (h *TestsHandler) UpdateTest(responseWriter http.ResponseWriter, request *h
 		return
 	}
 
+	if err := testObj.TypeParams.ValidateMarks(); err != nil {
+		http.Error(responseWriter, err.Error(), http.StatusBadRequest)
+		return
+	}
+
 	testIdStr := request.URL.Query().Get("id")
 	testId := utils.StringToInt(testIdStr)
 
@@ -905,6 +918,15 @@ func (h *TestsHandler) UpdateTest(responseWriter http.ResponseWriter, request *h
 		return
 	} else if locked {
 		http.Error(responseWriter, "Cannot edit a locked test", http.StatusForbidden)
+		return
+	}
+
+	// The browser checks this too; repeated here so a chapter test never leaves its chapter's curriculums and grade
+	if message, err := h.updateChapterLinkMessage(testIdStr, testId, &testObj); err != nil {
+		http.Error(responseWriter, fmt.Sprintf("Error checking the chapter: %v", err), http.StatusInternalServerError)
+		return
+	} else if message != "" {
+		http.Error(responseWriter, message, http.StatusUnprocessableEntity)
 		return
 	}
 
@@ -937,6 +959,11 @@ func (h *TestsHandler) UpdateTestSubject(responseWriter http.ResponseWriter, req
 	// Decode the JSON body into the subject object
 	if err := json.NewDecoder(request.Body).Decode(&incomingSubject); err != nil {
 		http.Error(responseWriter, "Error parsing JSON", http.StatusBadRequest)
+		return
+	}
+
+	if err := incomingSubject.ValidateMarks(); err != nil {
+		http.Error(responseWriter, err.Error(), http.StatusBadRequest)
 		return
 	}
 
@@ -1122,13 +1149,14 @@ func (h *TestsHandler) AddTestModal(responseWriter http.ResponseWriter, request 
 	query := request.URL.Query()
 
 	if len(query) > 0 {
-		// copy test scenario
+		// prefilled scenario: copying a test, or changing the configuration of the test being edited
 		subtype := query.Get("subtype")
 		examIdStr := query.Get("exam_id")
 		curriculumGradesStr := query.Get("curriculum_grades")
 
 		// Decode exam_id
 		examId, _ := utils.StringToIntType[int8](examIdStr)
+		chapterID, _ := utils.StringToIntType[int16](query.Get(QueryParamChapterID))
 
 		// Decode curriculum_grades JSON string
 		var curriculumGrades []models.CurriculumGrade
@@ -1136,15 +1164,23 @@ func (h *TestsHandler) AddTestModal(responseWriter http.ResponseWriter, request 
 			log.Println("Error decoding curriculum_grades:", err)
 		}
 
+		// Both copy and configuration prefill the dialog; only the explicit "configuration" value switches modes.
+		mode := dto.AddTestDialogModeCopy
+		if query.Get("mode") == dto.AddTestDialogModeConfiguration {
+			mode = dto.AddTestDialogModeConfiguration
+		}
+
 		data = dto.AddTestDialogData{
+			Mode:             mode,
 			Subtype:          subtype,
 			CurriculumGrades: curriculumGrades,
 			ExamID:           examId,
+			ChapterID:        chapterID,
 		}
 
 	} else {
 		// new test creation scenario
-		data = dto.AddTestDialogData{}
+		data = dto.AddTestDialogData{Mode: dto.AddTestDialogModeNew}
 	}
 
 	views.ExecuteTemplates(responseWriter, data, template.FuncMap{
@@ -1600,4 +1636,122 @@ func (h *TestsHandler) ValidateTest(responseWriter http.ResponseWriter, request 
 
 func getProblemChapterName(p models.Problem, lang string) string {
 	return p.GetChapterNameByLang(lang)
+}
+
+const chapterTestSubtype = "chapter_test"
+
+// chapterLinkMisfits returns the pairs a chapter does not allow: the chapter belongs to one grade and to
+// some curriculums, and its Tests tab lists tests by exactly those, so a test outside them would vanish from it.
+func chapterLinkMisfits(chapter *models.Chapter, pairs []models.CurriculumGrade) []models.CurriculumGrade {
+	linked := make(map[int16]bool, len(chapter.Curriculums))
+	for _, chapterCurriculum := range chapter.Curriculums {
+		linked[chapterCurriculum.CurriculumID] = true
+	}
+
+	var misfits []models.CurriculumGrade
+	for _, pair := range pairs {
+		if !linked[pair.CurriculumID] || pair.GradeID != chapter.GradeID {
+			misfits = append(misfits, pair)
+		}
+	}
+	return misfits
+}
+
+// chapterLinkMessage explains why the pairs don't fit the chapter, or returns "" when they do.
+func (h *TestsHandler) chapterLinkMessage(chapterID int16, pairs []models.CurriculumGrade) (string, error) {
+	chapterPtr, _, err := handlerutils.GetChapterByID(strconv.Itoa(int(chapterID)), h.chaptersService)
+	if err != nil {
+		return "", err
+	}
+	misfits := chapterLinkMisfits(chapterPtr, pairs)
+	if len(misfits) == 0 {
+		return "", nil
+	}
+
+	curriculums, err := h.curriculumsService.GetList(getCurriculumsEndPoint, curriculumsKey, false, false)
+	if err != nil {
+		return "", err
+	}
+	grades, err := h.gradesService.GetList(getGradesEndPoint, gradesKey, false, false)
+	if err != nil {
+		return "", err
+	}
+	curriculumName := func(id int16) string {
+		for _, curriculum := range *curriculums {
+			if curriculum.ID == id {
+				return curriculum.Name
+			}
+		}
+		return strconv.Itoa(int(id))
+	}
+	gradeNumber := func(id int8) string {
+		for _, grade := range *grades {
+			if grade.ID == id {
+				return strconv.Itoa(int(grade.Number))
+			}
+		}
+		return strconv.Itoa(int(id))
+	}
+
+	var allowed, notAllowed []string
+	for _, chapterCurriculum := range chapterPtr.Curriculums {
+		allowed = append(allowed, curriculumName(chapterCurriculum.CurriculumID))
+	}
+	for _, misfit := range misfits {
+		notAllowed = append(notAllowed, fmt.Sprintf("%s - Grade %s", curriculumName(misfit.CurriculumID), gradeNumber(misfit.GradeID)))
+	}
+	return fmt.Sprintf("This chapter test belongs to chapter %s, which is linked to %s for Grade %s. Not allowed: %s.",
+		chapterPtr.Code, strings.Join(allowed, ", "), gradeNumber(chapterPtr.GradeID), strings.Join(notAllowed, "; ")), nil
+}
+
+// CheckChapterLink tells the Test Configuration dialog whether its curriculum-grade choice fits the chapter of a
+// chapter test. It answers 200 when it fits (or nothing is restricted) and 422 with the reason when it does not.
+func (h *TestsHandler) CheckChapterLink(responseWriter http.ResponseWriter, request *http.Request) {
+	if err := request.ParseForm(); err != nil {
+		http.Error(responseWriter, "Invalid form", http.StatusBadRequest)
+		return
+	}
+	chapterID, _ := utils.StringToIntType[int16](request.FormValue(QueryParamChapterID))
+	if request.FormValue("modal-testType") != chapterTestSubtype || chapterID == 0 {
+		return
+	}
+
+	curriculumIDs, gradeIDs := request.Form["curriculum[]"], request.Form["grade[]"]
+	var pairs []models.CurriculumGrade
+	for i := 0; i < len(curriculumIDs) && i < len(gradeIDs); i++ {
+		curriculumID, _ := utils.StringToIntType[int16](curriculumIDs[i])
+		gradeID, _ := utils.StringToIntType[int8](gradeIDs[i])
+		pairs = append(pairs, models.CurriculumGrade{CurriculumID: curriculumID, GradeID: gradeID})
+	}
+
+	message, err := h.chapterLinkMessage(chapterID, pairs)
+	if err != nil {
+		http.Error(responseWriter, fmt.Sprintf("Error checking the chapter: %v", err), http.StatusInternalServerError)
+		return
+	}
+	if message != "" {
+		http.Error(responseWriter, message, http.StatusUnprocessableEntity)
+	}
+}
+
+// updateChapterLinkMessage checks an update of a chapter test against its chapter, or returns "" when nothing
+// needs checking. It looks at the pairs only when they are sent, or when the test is becoming a chapter test.
+func (h *TestsHandler) updateChapterLinkMessage(testIDStr string, testID int, incoming *models.Test) (string, error) {
+	if incoming.Subtype != chapterTestSubtype || incoming.TypeParams.ChapterID == nil {
+		return "", nil
+	}
+
+	pairs := incoming.CurriculumGrades
+	if len(pairs) == 0 {
+		existing, err := h.testsService.GetObject(testIDStr,
+			func(test *models.Test) bool { return test.ID == testID }, testsKey, resourcesEndPoint, false)
+		if err != nil {
+			return "", err
+		}
+		if existing.Subtype == chapterTestSubtype {
+			return "", nil
+		}
+		pairs = existing.CurriculumGrades
+	}
+	return h.chapterLinkMessage(*incoming.TypeParams.ChapterID, pairs)
 }

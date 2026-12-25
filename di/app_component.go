@@ -89,7 +89,7 @@ func NewAppComponent() (*AppComponent, error) {
 	subjectsHandler := handlers.NewSubjectsHandler(subjectsService)
 	skillsHandler := handlers.NewSkillsHandler(skillsService)
 	testsHandler := handlers.NewTestsHandler(testsService, subjectsService, problemsService, testRulesService,
-		curriculumsService, gradesService, examsService, pdfStore)
+		curriculumsService, gradesService, examsService, chaptersService, pdfStore)
 	extractor := extraction.NewBedrockExtractor()
 	problemsHandler := handlers.NewProblemsHandler(problemsService, skillsService, subjectsService, topicsService,
 		chaptersService, tagsService, extractor)

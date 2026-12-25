@@ -44,6 +44,6 @@ type Difficulty struct {
 }
 
 type MarkingScheme struct {
-	PosMarks []int `json:"pos_marks"`
-	NegMarks []int `json:"neg_marks"`
+	PosMarks []float64 `json:"pos_marks"`
+	NegMarks []float64 `json:"neg_marks"`
 }

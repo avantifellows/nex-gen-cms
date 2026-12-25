@@ -32,10 +32,10 @@ type ResName struct {
 }
 
 type ResTypeParams struct {
-	Duration string `json:"duration"`
-	Marks    int16  `json:"marks"`
-	PosMarks []int8 `json:"pos_marks,omitempty"`
-	NegMarks []int8 `json:"neg_marks,omitempty"`
+	Duration string    `json:"duration"`
+	Marks    int16     `json:"marks"`
+	PosMarks []float64 `json:"pos_marks,omitempty"`
+	NegMarks []float64 `json:"neg_marks,omitempty"`
 	// ChapterID links a chapter_test to its chapter (only meaningful for chapter_test;
 	// stored in type_params rather than a shared resource column, and consumed by the
 	// service list route so af_lms can filter "tests for a chapter"). Nullable: orphan
@@ -95,8 +95,8 @@ type ResSubject struct {
 	SubjectID int8         `json:"subject_id"`
 	Name      string       `json:",omitempty"`
 	Marks     int          `json:"marks"`
-	PosMarks  []int8       `json:"pos_marks,omitempty"`
-	NegMarks  []int8       `json:"neg_marks,omitempty"`
+	PosMarks  []float64    `json:"pos_marks,omitempty"`
+	NegMarks  []float64    `json:"neg_marks,omitempty"`
 	Sections  []ResSection `json:"sections"`
 }
 
@@ -104,8 +104,8 @@ type ResSection struct {
 	Type       string        `json:"type"` // system identifier
 	Name       string        `json:"name"` // display name (customizable)
 	Marks      int16         `json:"marks"`
-	PosMarks   []int8        `json:"pos_marks,omitempty"`
-	NegMarks   []int8        `json:"neg_marks,omitempty"`
+	PosMarks   []float64     `json:"pos_marks,omitempty"`
+	NegMarks   []float64     `json:"neg_marks,omitempty"`
 	Compulsory ResCompulsory `json:"compulsory"`
 	Optional   *ResOptional  `json:"optional,omitempty"`
 }
@@ -120,10 +120,10 @@ type ResOptional struct {
 }
 
 type ResProblem struct {
-	ID              int    `json:"id"`
-	PosMarks        []int8 `json:"pos_marks"`
-	NegMarks        []int8 `json:"neg_marks,omitempty"`
-	DifficultyLevel string `json:"difficulty_level"`
+	ID              int       `json:"id"`
+	PosMarks        []float64 `json:"pos_marks"`
+	NegMarks        []float64 `json:"neg_marks,omitempty"`
+	DifficultyLevel string    `json:"difficulty_level"`
 	// struct is never empty and omitempty is ignored without pointer,
 	// so we need to use a pointer to make it optional
 	OptionLayout *OptionLayout `json:"option_layout,omitempty"`

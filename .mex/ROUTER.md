@@ -79,6 +79,14 @@ Then read this file fully before doing anything else in this session.
   locked tag "needs production intervention" on the problem (client-side, `input_tags.html`); the chapter
   Problems tab has "Needs verification only" and "Needs production intervention only" filters (client-side, row
   `data-*` values) and a badge for each tag.
+- Edit Test has a "Test Configuration" link that changes a test's curriculum-grades, test type and exam. It
+  opens the Add Test dialog (`add_test_modal.html`; `AddTestDialogData.Mode` is `configuration`, with `new` and
+  `copy` the other modes) in place over the edit screen, with no history entry. A different exam or test type
+  checks the problems on screen against the new rule (`POST /tests/validate-test`, then `validateProblemRows`)
+  and blocks Confirm on conflicts. Confirm only changes the page (`applyTestConfiguration`): the pending choice
+  sits in the hidden `test-configuration-store` input beside the saved one, and a changed exam or type resets
+  instructions, duration and marks to the new rule. Nothing is sent until Save, whose PATCH carries the held type
+  and exam, and `curriculum_grades` only when they changed. The edit screen has no test type dropdown any more.
 - Question paper / answer sheet / combined PDF generation via headless Chrome (chromedp + MathJax).
 - Admin user management (`/admin/users`), move/copy of resources & problems.
 - Generated test PDFs are cached in S3 by content hash (`TestsHandler.DownloadPdf` + the `storage.PdfStore`
