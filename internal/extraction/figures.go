@@ -21,8 +21,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/avantifellows/nex-gen-cms/internal/models"
 	"github.com/pdfcpu/pdfcpu/pkg/api"
+
+	"github.com/avantifellows/nex-gen-cms/internal/models"
 )
 
 // A Figure is a picture, graph or diagram of the PDF, cropped out of its page. Pictures that the PDF holds as
@@ -726,23 +727,23 @@ func describePlace(box [4]float64, left, right, bottom, top float64) string {
 	if width <= 0 || height <= 0 {
 		return ""
 	}
-	centreX := ((box[0]+box[2])/2 - left) / width
-	centreY := (top - (box[1]+box[3])/2) / height // 0 at the top
+	centerX := ((box[0]+box[2])/2 - left) / width
+	centerY := (top - (box[1]+box[3])/2) / height // 0 at the top
 	across := box[2]-box[0] > 0.6*width
 
 	vertical := "in the middle"
 	switch {
-	case centreY < 0.33:
+	case centerY < 0.33:
 		vertical = "at the top"
-	case centreY > 0.66:
+	case centerY > 0.66:
 		vertical = "at the bottom"
 	}
 	switch {
 	case across:
 		return vertical + ", across the page"
-	case centreX < 0.4:
+	case centerX < 0.4:
 		return vertical + ", on the left"
-	case centreX > 0.6:
+	case centerX > 0.6:
 		return vertical + ", on the right"
 	}
 	return vertical + ", in the center"

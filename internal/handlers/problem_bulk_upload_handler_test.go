@@ -353,7 +353,7 @@ func TestBulkUploadReadsThePDFWithTheChaptersTopicsAndSkills(t *testing.T) {
 	figureProblem.HasFigure, figureProblem.AnswerSolved = true, true
 	// a long question with maths, as the extraction package returns it: escaped HTML
 	longQuestion := "<p>Four particles of mass \\(m_1 = 2m\\), \\(m_2 = 4m\\), \\(m_3 = m\\) and \\(m_4\\) are placed at four " +
-		"corners of a square of side a. Find the position of the centre of mass of the system.</p>"
+		"corners of a square of side a. Find the position of the center of mass of the system.</p>"
 	choice := extracted(extraction.SubtypeMCQMultipleAnswer, "medium", longQuestion, []string{"1", "3"}, []int16{12, 13}, []int16{4})
 	choice.Problem.LangVersions[0].MetaData.Options = []template.HTML{"Newton", "Joule", "Watt"}
 	choice.Problem.LangVersions[0].MetaData.Solutions = []models.Solution{{Type: "text", Value: "<p>Use the formula.</p>"}}
@@ -393,7 +393,7 @@ func TestBulkUploadReadsThePDFWithTheChaptersTopicsAndSkills(t *testing.T) {
 		">figure<",
 		// the whole question is shown, not the start of it, with its maths left for MathJax to typeset
 		`\(m_1 = 2m\)`,
-		"Find the position of the centre of mass of the system.",
+		"Find the position of the center of mass of the system.",
 		// options with their letters, and the answer as letters
 		"A.</span> Newton",
 		// the letters are the only numbering: a numbered list would show "1. A. Newton"

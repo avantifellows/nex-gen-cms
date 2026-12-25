@@ -12,8 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/avantifellows/nex-gen-cms/internal/models"
 	"github.com/pdfcpu/pdfcpu/pkg/api"
+
+	"github.com/avantifellows/nex-gen-cms/internal/models"
 )
 
 // problemOn is a problem as an extractor returns it, with the given question.
