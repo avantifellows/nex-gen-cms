@@ -18,7 +18,7 @@ edges:
     condition: when working on login, sessions, roles, route guards, or the Postgres user store
   - target: context/deployment.md
     condition: when deploying, changing AWS/Terraform infra, CI/CD, or release operations
-last_updated: 2026-11-20
+last_updated: 2026-12-18
 ---
 
 # Session Bootstrap
@@ -66,6 +66,19 @@ Then read this file fully before doing anything else in this session.
   selected `curriculum_id` to db-service, so a chapter shared by several curricula only lists problems of the
   selected curriculum. Concepts still belong to topics only (topic screen
   Concepts tab). The topic screen has no Problems tab, and the legacy single `Problem.TopicID` is gone.
+- **Bulk upload of problems from a PDF** (chapter Problems tab -> Add New Problem -> Bulk Upload): the PDF goes to
+  `internal/extraction`, which splits it into 2-page chunks and reads them in a background `Jobs` entry (in memory,
+  polled every 5s) with Amazon Bedrock (Claude Haiku 5.5 via the India inference profile; credentials from the
+  AWS default chain, none = the screen says it is not set up). Printed answer keys are applied, the model solves
+  only unanswered problems, figures are cropped out of the pages (OpenDataLoader + `pdftoppm`; optional). The
+  result screen lets the user fix each problem's type, then `/chapter/bulk-upload/save` starts a background
+  save (polled via `/chapter/bulk-upload/save/progress` every 3s): duplicate checks with `problems/similar-search`
+  run 6 at a time, the rest go to db-service `resources/problems/batch` in slices of 25, tagged "needs
+  verification". See `context/architecture.md`.
+- Review Comments box on the edit problem screen (`type_params.review_comments`): a non-empty comment puts the
+  locked tag "needs production intervention" on the problem (client-side, `input_tags.html`); the chapter
+  Problems tab has "Needs verification only" and "Needs production intervention only" filters (client-side, row
+  `data-*` values) and a badge for each tag.
 - Edit Test has a "Test Configuration" link that changes a test's curriculum-grades, test type and exam. It
   opens the Add Test dialog (`add_test_modal.html`; `AddTestDialogData.Mode` is `configuration`, with `new` and
   `copy` the other modes) in place over the edit screen, with no history entry. A different exam or test type
@@ -86,7 +99,9 @@ Then read this file fully before doing anything else in this session.
 **Not yet built / partial:**
 - Sorting is inconsistent: chapters/topics are server-managed, tests are client-managed (sessionStorage) — not unified.
 - E2E coverage is thin (only a few specs); most flows are untested.
-- No job queue/scheduler, no general file/object storage (problem images are still inlined as base64) —
+- Failed saves of a bulk upload cannot be retried on the screen (upload again); the reading job lives in
+  process memory, so a server restart loses unsaved results.
+- No job queue/scheduler (the bulk-upload reader is an in-memory goroutine job, no persistence), no general file/object storage (problem images are still inlined as base64) —
   S3 is used narrowly for the PDF cache only. No cache beyond in-process `go-cache` for content data.
 
 **Known issues:**

@@ -14,6 +14,7 @@ import (
 
 	"github.com/avantifellows/nex-gen-cms/internal/constants"
 	"github.com/avantifellows/nex-gen-cms/internal/dto"
+	"github.com/avantifellows/nex-gen-cms/internal/extraction"
 	"github.com/avantifellows/nex-gen-cms/internal/handlers/handlerutils"
 	"github.com/avantifellows/nex-gen-cms/internal/models"
 	"github.com/avantifellows/nex-gen-cms/internal/services"
@@ -46,6 +47,7 @@ const inputTagsTemplate = "input_tags.html"
 const problemTestAssociationTemplate = "problem_test_association_modal.html"
 const moveProblemsTemplate = "move_problems_modal.html"
 const copyProblemModalTemplate = "copy_problem_modal.html"
+const addProblemDialogTemplate = "add_problem_dialog.html"
 const duplicateProblemsModalTemplate = "duplicate_problems_modal.html"
 
 // confirmDuplicatesParam, when set to "true" on a save request, skips the similarity check and
@@ -60,15 +62,29 @@ type ProblemsHandler struct {
 	topicsService   *services.Service[models.Topic]
 	chaptersService *services.Service[models.Chapter]
 	tagsService     *services.Service[models.Tag]
+	// jobs read the PDFs of the bulk upload in the background; nil when the server has no AWS credentials for Amazon Bedrock
+	jobs *extraction.Jobs
 }
 
 func NewProblemsHandler(problemsService *services.Service[models.Problem],
 	skillsService *services.Service[models.Skill], subjectsService *services.Service[models.Subject],
 	topicsService *services.Service[models.Topic], chaptersService *services.Service[models.Chapter],
-	tagsService *services.Service[models.Tag]) *ProblemsHandler {
-	return &ProblemsHandler{problemsService: problemsService, skillsService: skillsService,
+	tagsService *services.Service[models.Tag], extractor extraction.Extractor) *ProblemsHandler {
+	h := &ProblemsHandler{problemsService: problemsService, skillsService: skillsService,
 		subjectsService: subjectsService, topicsService: topicsService, chaptersService: chaptersService,
 		tagsService: tagsService}
+	if extractor != nil {
+		h.jobs = extraction.NewJobs(extractor)
+	}
+	return h
+}
+
+// CropFigures makes the bulk upload crop the figures out of the PDFs, so that problems carry their pictures. It does
+// nothing when PDFs cannot be read at all.
+func (h *ProblemsHandler) CropFigures(finder extraction.FigureFinder) {
+	if h.jobs != nil {
+		h.jobs.WithFigureFinder(finder)
+	}
 }
 
 func (h *ProblemsHandler) GetProblem(responseWriter http.ResponseWriter, request *http.Request) {
@@ -383,6 +399,17 @@ func (h *ProblemsHandler) AddProblem(responseWriter http.ResponseWriter, request
 		"emptyStringSlice": utils.EmptyStringSlice,
 	}, baseTemplate, addProblemTemplate, problemTypeOptionsTemplate,
 		editorTemplate, problemAnswerNumericalTemplate, inputTagsTemplate)
+}
+
+// LoadAddProblemDialog serves the dialog that asks whether to add a single problem or bulk upload a PDF.
+func (h *ProblemsHandler) LoadAddProblemDialog(responseWriter http.ResponseWriter, request *http.Request) {
+	chapterIDStr := request.URL.Query().Get(QueryParamChapterID)
+	if _, err := strconv.ParseInt(chapterIDStr, 10, 16); err != nil {
+		http.Error(responseWriter, "Missing or invalid chapter ID", http.StatusBadRequest)
+		return
+	}
+
+	views.ExecuteTemplate(addProblemDialogTemplate, responseWriter, chapterIDStr, nil)
 }
 
 func (h *ProblemsHandler) AddTopicModal(responseWriter http.ResponseWriter, _ *http.Request) {

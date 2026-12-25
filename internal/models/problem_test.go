@@ -84,3 +84,22 @@ func TestProblemJSONCarriesNoLegacyTopicID(t *testing.T) {
 		t.Errorf("topic_ids = %s, want [5]", keys["topic_ids"])
 	}
 }
+
+func TestProblemTagFlags(t *testing.T) {
+	for name, test := range map[string]struct {
+		tags                        []string
+		verification, interventions bool
+	}{
+		"no tags":            {nil, false, false},
+		"verification only":  {[]string{"needs verification"}, true, false},
+		"intervention only":  {[]string{"needs production intervention"}, false, true},
+		"both with others":   {[]string{"x", "needs production intervention", "needs verification"}, true, true},
+		"similar but not it": {[]string{"Needs Production Intervention"}, false, false},
+	} {
+		problem := Problem{TagNames: test.tags}
+		if problem.NeedsVerification() != test.verification || problem.NeedsProductionIntervention() != test.interventions {
+			t.Errorf("%s: verification=%v intervention=%v, want %v and %v", name,
+				problem.NeedsVerification(), problem.NeedsProductionIntervention(), test.verification, test.interventions)
+		}
+	}
+}

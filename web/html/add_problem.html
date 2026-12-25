@@ -165,6 +165,16 @@
         {{ end }}
     </div>
 
+    {{ if $isEdit }}
+    <!-- A reviewer writes here what is wrong with the problem. The problem carries the tag "needs production intervention"
+         in the tags above exactly while this box has a comment; the tag cannot be added or removed by hand. -->
+    <div class="mb-6">
+        <label class="form-label mb-2" for="review-comments">Review Comments</label>
+        <textarea id="review-comments" name="review-comments" rows="3" class="form-input"
+            placeholder="What needs to be fixed in production?">{{ .ProblemPtr.TypeParams.ReviewComments }}</textarea>
+    </div>
+    {{ end }}
+
     <!-- SOURCE -->
     <!-- <div class="mb-6">
         <p class="font-semibold mb-2">SOURCE</p>
@@ -1207,6 +1217,26 @@
             return versions;
         }
 
+        // The tag "needs production intervention" is locked and follows the review comment, so it cannot be set by hand.
+        // Add and copy have no comment box, so a problem there never carries it.
+        const reviewCommentsBox = document.getElementById('review-comments');
+        const reviewTag = 'needs production intervention';
+        window.setTagLockForSection(mainTagsRoot, reviewTag, true);
+        const followComment = () => {
+            window.setTagForSection(mainTagsRoot, reviewTag, !!reviewCommentsBox && reviewCommentsBox.value.trim() !== '');
+        };
+        if (reviewCommentsBox) {
+            reviewCommentsBox.addEventListener('input', followComment);
+        }
+        followComment();
+
+        // The review comment of the problem being edited. type_params is replaced as a whole when a problem is saved, so
+        // the comment is always sent, empty when it was cleared. The box is only on the edit screen.
+        function reviewCommentsParam() {
+            const box = document.getElementById('review-comments');
+            return box ? { review_comments: box.value.trim() } : {};
+        }
+
         function buildProblemPayload({
             subtype,
             skillIds,
@@ -1225,7 +1255,8 @@
                 subtype: subtype,
                 skill_ids: skillIds,
                 type_params: {
-                    test_ids: []
+                    test_ids: [],
+                    ...reviewCommentsParam()
                 },
                 curriculum_grades: [
                     {

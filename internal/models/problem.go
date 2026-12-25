@@ -48,6 +48,8 @@ type LangVersion struct {
 
 type ProbTypeParams struct {
 	TestIds []int `json:"test_ids"`
+	// ReviewComments is what a reviewer wrote on the edit screen about what is wrong with the problem.
+	ReviewComments string `json:"review_comments,omitempty"`
 }
 
 type ProbMetaData struct {
@@ -98,6 +100,12 @@ func (p *Problem) GetLangVersion(langCode string) *LangVersion {
 // TagNames must already be filled in by the handler.
 func (p *Problem) NeedsVerification() bool {
 	return slices.Contains(p.TagNames, constants.TagNeedsVerification)
+}
+
+// NeedsProductionIntervention reports whether the problem carries the "needs production intervention" tag, which the
+// Review Comments box on the edit screen sets. TagNames must already be filled in by the handler.
+func (p *Problem) NeedsProductionIntervention() bool {
+	return slices.Contains(p.TagNames, constants.TagNeedsProductionIntervention)
 }
 
 func (p Problem) DisplayDifficulty() int8 {

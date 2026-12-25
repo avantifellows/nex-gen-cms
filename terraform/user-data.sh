@@ -22,6 +22,11 @@ log "Installing required packages"
 dnf update -y
 dnf install -y git nginx golang certbot python3-certbot-nginx firewalld
 
+# Figure cropping for the bulk upload (OpenDataLoader needs Java, pdftoppm draws pages); version pinned, a failure must not stop the boot
+log "Installing figure cropping tools (Java, poppler, OpenDataLoader)"
+dnf install -y java-17-amazon-corretto-headless poppler-utils python3-pip || log "figure tools: dnf install failed; continuing"
+python3 -m pip install opendataloader-pdf==1.8.1 || log "figure tools: pip install failed; continuing"
+
 log "Installing system fonts required for PDF generation (MathJax, Chromium)"
 # google-noto-sans-fonts only covers Latin/Greek/Cyrillic, so without the per-script Noto packages
 # below, Chrome has no glyphs for Hindi/Gujarati/Tamil and prints boxes ("tofu") instead of text.
@@ -111,7 +116,7 @@ fi
 # Create .env file in application directory for godotenv (after git clone).
 # Bumping a marker comment here also bumps the rendered user_data hash, which forces an instance
 # replacement under user_data_replace_on_change=true. Use this to redeploy env-var changes:
-# env-rev=2026-09-18-1
+# env-rev=2026-12-09-1
 log "Creating .env file for application"
 cat > "$APP_DIR/.env" << 'EOF'
 DB_SERVICE_ENDPOINT=${db_service_endpoint}
@@ -175,6 +180,23 @@ systemctl daemon-reload
 systemctl enable "$SERVICE_NAME"
 systemctl restart "$SERVICE_NAME"
 
+# Bulk upload takes a PDF of up to 20 MB, so nginx must accept a body above its 1 MB default on this one path
+BULK_UPLOAD_LOCATION=$(cat << 'LOC'
+    location = /chapter/bulk-upload {
+        client_max_body_size 25m;
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_http_version 1.1;
+        proxy_intercept_errors on;
+    }
+LOC
+)
+
 # Configure nginx - check if SSL certificates exist
 log "Configuring nginx"
 
@@ -219,6 +241,8 @@ server {
     gzip on;
     gzip_types text/plain text/css application/json application/javascript text/xml application/xml application/xml+rss text/javascript;
 
+$BULK_UPLOAD_LOCATION
+
     # Proxy to the Go application
     location / {
         proxy_pass http://127.0.0.1:8080;
@@ -244,6 +268,8 @@ server {
     location /.well-known/acme-challenge/ {
         root /var/www/html;
     }
+
+$BULK_UPLOAD_LOCATION
 
     # Proxy to the Go application (HTTP-only until SSL is set up)
     location / {
@@ -331,6 +357,8 @@ server {
     # Gzip compression
     gzip on;
     gzip_types text/plain text/css application/json application/javascript text/xml application/xml application/xml+rss text/javascript;
+
+$BULK_UPLOAD_LOCATION
 
     # Proxy to the Go application
     location / {

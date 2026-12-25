@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/avantifellows/nex-gen-cms/internal/auth"
+	"github.com/avantifellows/nex-gen-cms/internal/extraction"
 	"github.com/avantifellows/nex-gen-cms/internal/handlers"
 	"github.com/avantifellows/nex-gen-cms/internal/models"
 	pgrepo "github.com/avantifellows/nex-gen-cms/internal/repositories/db"
@@ -89,8 +90,16 @@ func NewAppComponent() (*AppComponent, error) {
 	skillsHandler := handlers.NewSkillsHandler(skillsService)
 	testsHandler := handlers.NewTestsHandler(testsService, subjectsService, problemsService, testRulesService,
 		curriculumsService, gradesService, examsService, chaptersService, pdfStore)
+	extractor := extraction.NewBedrockExtractor()
 	problemsHandler := handlers.NewProblemsHandler(problemsService, skillsService, subjectsService, topicsService,
-		chaptersService, tagsService)
+		chaptersService, tagsService, extractor)
+	if finder := extraction.NewODLFigureFinder(); finder != nil {
+		// the figures of a scanned page are found by the model that reads the PDF
+		if locator, ok := extractor.(extraction.FigureLocator); ok {
+			finder.WithLocator(locator)
+		}
+		problemsHandler.CropFigures(finder)
+	}
 	tagsHandler := handlers.NewTagsHandler(tagsService)
 	examsHandler := handlers.NewExamsHandler(examsService)
 
