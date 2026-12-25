@@ -221,7 +221,7 @@ func choiceOptions(raw problemOutput) (options []string, reason string) {
 
 // choiceAnswers turns the answers of a multiple choice problem into option numbers from 1 in ascending order, as
 // the editor saves them. An answer is the letter of an option, or its number as an answer key prints it: options
-// are labelled by position, so "B" and "2" both mean the second.
+// are labeled by position, so "B" and "2" both mean the second.
 func choiceAnswers(raw problemOutput) (answers []string, reason string) {
 	var numbers []int
 	for _, answer := range raw.Answers {

@@ -206,7 +206,7 @@ func (e *BedrockExtractor) send(ctx context.Context, input *bedrockruntime.Conve
 
 	message, ok := output.Output.(*types.ConverseOutputMemberMessage)
 	if !ok {
-		return "", errors.New("Amazon Bedrock's answer has no message")
+		return "", errors.New("the answer from Amazon Bedrock has no message")
 	}
 	var text strings.Builder
 	for _, block := range message.Value.Content {

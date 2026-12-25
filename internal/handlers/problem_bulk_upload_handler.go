@@ -20,7 +20,6 @@ import (
 	"github.com/avantifellows/nex-gen-cms/internal/handlers/handlerutils"
 	"github.com/avantifellows/nex-gen-cms/internal/models"
 	"github.com/avantifellows/nex-gen-cms/internal/views"
-	"github.com/avantifellows/nex-gen-cms/utils"
 	"github.com/thoas/go-funk"
 )
 
@@ -170,61 +169,17 @@ func (h *ProblemsHandler) uploadBulkProblemsPDF(responseWriter http.ResponseWrit
 	}
 	defer func() { _ = request.MultipartForm.RemoveAll() }()
 
-	chapterID, err := utils.StringToIntType[int16](request.FormValue(QueryParamChapterID))
-	if err != nil || chapterID <= 0 {
-		writeBulkUploadError(responseWriter, http.StatusBadRequest, "The chapter is missing. Go back and start again.")
-		return
-	}
 	// the problems are saved under the curriculum, grade and subject picked at the top of the screen
-	curriculumID, gradeID, subjectID := getCurriculumGradeSubjectIds(request.Form)
-	if curriculumID == 0 || gradeID == 0 || subjectID == 0 {
-		writeBulkUploadError(responseWriter, http.StatusUnprocessableEntity,
-			"Select a curriculum, grade and subject at the top of the screen first.")
+	target, ok := readSaveTarget(responseWriter, request)
+	if !ok {
+		return
+	}
+	upload, ok := h.readUploadedPDF(responseWriter, request)
+	if !ok {
 		return
 	}
 
-	file, header, err := request.FormFile(bulkUploadFormField)
-	if err != nil {
-		writeBulkUploadError(responseWriter, http.StatusUnprocessableEntity, "Choose a PDF file to upload.")
-		return
-	}
-	defer file.Close()
-
-	fileName := path.Base(strings.ReplaceAll(header.Filename, `\`, "/"))
-	switch {
-	case header.Size > maxBulkUploadPDFBytes:
-		writeBulkUploadError(responseWriter, http.StatusRequestEntityTooLarge, bulkUploadTooLargeMessage())
-		return
-	case header.Size == 0:
-		writeBulkUploadError(responseWriter, http.StatusUnprocessableEntity, "The file is empty.")
-		return
-	case !strings.EqualFold(path.Ext(fileName), ".pdf"):
-		writeBulkUploadError(responseWriter, http.StatusUnprocessableEntity, "Only PDF files can be uploaded.")
-		return
-	}
-
-	signature := make([]byte, len(pdfSignature))
-	if _, err := io.ReadFull(file, signature); err != nil || !bytes.Equal(signature, pdfSignature) {
-		writeBulkUploadError(responseWriter, http.StatusUnprocessableEntity, "This file is not a valid PDF.")
-		return
-	}
-
-	if h.jobs == nil {
-		writeBulkUploadError(responseWriter, http.StatusServiceUnavailable,
-			"Reading PDFs is not set up on this server: it has no AWS credentials for Amazon Bedrock.")
-		return
-	}
-	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		writeBulkUploadError(responseWriter, http.StatusBadRequest, "The upload could not be read. Choose the PDF again.")
-		return
-	}
-	pdf, err := io.ReadAll(file)
-	if err != nil {
-		writeBulkUploadError(responseWriter, http.StatusBadRequest, "The upload could not be read. Choose the PDF again.")
-		return
-	}
-
-	taxonomy, err := h.bulkUploadTaxonomy(chapterID, curriculumID)
+	taxonomy, err := h.bulkUploadTaxonomy(target.ChapterID, target.CurriculumID)
 	if err != nil {
 		log.Printf("bulk upload: loading the topics and skills: %v", err)
 		writeBulkUploadError(responseWriter, http.StatusBadGateway,
@@ -239,9 +194,9 @@ func (h *ProblemsHandler) uploadBulkProblemsPDF(responseWriter http.ResponseWrit
 		return
 	}
 	jobID, err := h.jobs.Start(owner, extraction.JobInfo{
-		FileName: fileName, SizeBytes: header.Size,
-		Curriculum: int(curriculumID), Grade: int(gradeID), Subject: int(subjectID),
-	}, pdf, *taxonomy)
+		FileName: upload.name, SizeBytes: upload.size,
+		Curriculum: int(target.CurriculumID), Grade: int(target.GradeID), Subject: int(target.SubjectID),
+	}, upload.content, *taxonomy)
 	if err != nil {
 		status, message := bulkExtractionFailure(err)
 		if status >= http.StatusInternalServerError {
@@ -256,6 +211,59 @@ func (h *ProblemsHandler) uploadBulkProblemsPDF(responseWriter http.ResponseWrit
 		return
 	}
 	renderBulkUploadSnapshot(responseWriter, snapshot)
+}
+
+// uploadedPDF is the PDF of an upload, once it has been checked.
+type uploadedPDF struct {
+	name    string
+	size    int64
+	content []byte
+}
+
+// readUploadedPDF takes the PDF out of the upload form, and answers the request with the reason when the file is not
+// one that can be read.
+func (h *ProblemsHandler) readUploadedPDF(responseWriter http.ResponseWriter, request *http.Request) (uploadedPDF, bool) {
+	file, header, err := request.FormFile(bulkUploadFormField)
+	if err != nil {
+		writeBulkUploadError(responseWriter, http.StatusUnprocessableEntity, "Choose a PDF file to upload.")
+		return uploadedPDF{}, false
+	}
+	defer file.Close()
+
+	fileName := path.Base(strings.ReplaceAll(header.Filename, `\`, "/"))
+	switch {
+	case header.Size > maxBulkUploadPDFBytes:
+		writeBulkUploadError(responseWriter, http.StatusRequestEntityTooLarge, bulkUploadTooLargeMessage())
+		return uploadedPDF{}, false
+	case header.Size == 0:
+		writeBulkUploadError(responseWriter, http.StatusUnprocessableEntity, "The file is empty.")
+		return uploadedPDF{}, false
+	case !strings.EqualFold(path.Ext(fileName), ".pdf"):
+		writeBulkUploadError(responseWriter, http.StatusUnprocessableEntity, "Only PDF files can be uploaded.")
+		return uploadedPDF{}, false
+	}
+
+	signature := make([]byte, len(pdfSignature))
+	if _, err := io.ReadFull(file, signature); err != nil || !bytes.Equal(signature, pdfSignature) {
+		writeBulkUploadError(responseWriter, http.StatusUnprocessableEntity, "This file is not a valid PDF.")
+		return uploadedPDF{}, false
+	}
+
+	if h.jobs == nil {
+		writeBulkUploadError(responseWriter, http.StatusServiceUnavailable,
+			"Reading PDFs is not set up on this server: it has no AWS credentials for Amazon Bedrock.")
+		return uploadedPDF{}, false
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		writeBulkUploadError(responseWriter, http.StatusBadRequest, "The upload could not be read. Choose the PDF again.")
+		return uploadedPDF{}, false
+	}
+	content, err := io.ReadAll(file)
+	if err != nil {
+		writeBulkUploadError(responseWriter, http.StatusBadRequest, "The upload could not be read. Choose the PDF again.")
+		return uploadedPDF{}, false
+	}
+	return uploadedPDF{name: fileName, size: header.Size, content: content}, true
 }
 
 // BulkUploadProgress answers the page's question of how far the reading of its PDF has got: with the progress
@@ -390,11 +398,11 @@ func newBulkUploadRows(problems []extraction.Extracted, taxonomy extraction.Taxo
 }
 
 func bulkUploadOptions(options []template.HTML) []bulkUploadOption {
-	labelled := make([]bulkUploadOption, 0, len(options))
+	labeled := make([]bulkUploadOption, 0, len(options))
 	for position, text := range options {
-		labelled = append(labelled, bulkUploadOption{Label: string(rune('A' + position)), Text: text})
+		labeled = append(labeled, bulkUploadOption{Label: string(rune('A' + position)), Text: text})
 	}
-	return labelled
+	return labeled
 }
 
 // bulkUploadAnswers shows the answer the way a teacher reads it: option letters for a problem with options,

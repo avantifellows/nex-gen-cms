@@ -48,7 +48,7 @@ func pagesOf(t *testing.T, pdf []byte) []int {
 	if err != nil {
 		t.Fatalf("read the pages: %v", err)
 	}
-	var pages []int
+	pages := make([]int, 0, len(dims))
 	for _, dim := range dims {
 		pages = append(pages, int(dim.Width)-100)
 	}

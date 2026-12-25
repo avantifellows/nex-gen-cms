@@ -16,31 +16,7 @@ const solveBatchSize = 4
 // so a paper whose numbering starts again in each section is still matched. An answer that does not fit its
 // problem is not hidden; the problem is listed as rejected, with the reason.
 func applyKey(problems []Extracted, rejected []Rejected, key []KeyEntry, taxonomy Taxonomy, incomplete bool) ([]Extracted, []Rejected) {
-	entries := map[int][]KeyEntry{}
-	for _, entry := range key {
-		entries[entry.Number] = append(entries[entry.Number], entry)
-	}
-	problemsNumbered := map[int]int{}
-	for _, problem := range problems {
-		problemsNumbered[problem.Number]++
-	}
-	leftOut := map[int]bool{} // numbers of problems that were read but rejected
-	for _, gone := range rejected {
-		leftOut[gone.Number] = true
-	}
-	// extra entries are a key printed twice or a missing problem, which look alike; only a clean multiple is folded,
-	// else the model answers rather than a problem taking another section's entry
-	for number, found := range entries {
-		wanted := problemsNumbered[number]
-		if wanted == 0 || len(found) <= wanted {
-			continue
-		}
-		if incomplete || leftOut[number] || len(found)%wanted != 0 {
-			delete(entries, number)
-			continue
-		}
-		entries[number] = foldEntries(found, wanted)
-	}
+	entries := keyEntriesByNumber(problems, rejected, key, incomplete)
 
 	seen := map[int]int{} // how many problems of each number have been met
 	kept := problems[:0:0]
@@ -66,6 +42,36 @@ func applyKey(problems []Extracted, rejected []Rejected, key []KeyEntry, taxonom
 		kept = append(kept, *completed)
 	}
 	return kept, rejected
+}
+
+// keyEntriesByNumber groups the entries of the key by number. Extra entries are a key printed twice or a missing
+// problem, which look alike; only a clean multiple is folded, else the model answers rather than a problem taking
+// another section's entry.
+func keyEntriesByNumber(problems []Extracted, rejected []Rejected, key []KeyEntry, incomplete bool) map[int][]KeyEntry {
+	entries := map[int][]KeyEntry{}
+	for _, entry := range key {
+		entries[entry.Number] = append(entries[entry.Number], entry)
+	}
+	problemsNumbered := map[int]int{}
+	for _, problem := range problems {
+		problemsNumbered[problem.Number]++
+	}
+	leftOut := map[int]bool{} // numbers of problems that were read but rejected
+	for _, gone := range rejected {
+		leftOut[gone.Number] = true
+	}
+	for number, found := range entries {
+		wanted := problemsNumbered[number]
+		if wanted == 0 || len(found) <= wanted {
+			continue
+		}
+		if incomplete || leftOut[number] || len(found)%wanted != 0 {
+			delete(entries, number)
+			continue
+		}
+		entries[number] = foldEntries(found, wanted)
+	}
+	return entries
 }
 
 // foldEntries joins the entries of one number into the given count, entry j into place j mod count, so that an
@@ -95,8 +101,24 @@ func rejectedProblem(problem Extracted, reason string) Rejected {
 // was found; when it was not, the model would only see its description and guess, so the problem is listed as
 // rejected instead.
 func (j *Jobs) solve(running *job, problems []Extracted, rejected []Rejected) ([]Extracted, []Rejected) {
-	var pending []int // indexes into problems
-	dropped := map[int]bool{}
+	pending, dropped, rejected := splitUnanswered(running, problems, rejected)
+	running.setSolveTotal(len(pending))
+
+	outcomes := j.askForAnswers(running, problems, pending)
+	rejected = takeSolved(running, problems, pending, outcomes, dropped, rejected)
+
+	kept := problems[:0:0]
+	for index, problem := range problems {
+		if !dropped[index] {
+			kept = append(kept, problem)
+		}
+	}
+	return kept, rejected
+}
+
+// splitUnanswered lists the indexes of the problems to ask the model about, and rejects those whose figure is missing.
+func splitUnanswered(running *job, problems []Extracted, rejected []Rejected) (pending []int, dropped map[int]bool, _ []Rejected) {
+	dropped = map[int]bool{}
 	for index, problem := range problems {
 		if !problem.Pending {
 			continue
@@ -108,13 +130,18 @@ func (j *Jobs) solve(running *job, problems []Extracted, rejected []Rejected) ([
 		}
 		pending = append(pending, index)
 	}
-	running.setSolveTotal(len(pending))
+	return pending, dropped, rejected
+}
 
-	type outcome struct {
-		worked []Worked
-		err    error
-	}
-	outcomes := make([]outcome, (len(pending)+solveBatchSize-1)/solveBatchSize)
+// solveOutcome is what one request for answers came back with.
+type solveOutcome struct {
+	worked []Worked
+	err    error
+}
+
+// askForAnswers sends the pending problems to the model in batches, a few at a time, and returns each batch's outcome.
+func (j *Jobs) askForAnswers(running *job, problems []Extracted, pending []int) []solveOutcome {
+	outcomes := make([]solveOutcome, (len(pending)+solveBatchSize-1)/solveBatchSize)
 
 	var wait sync.WaitGroup
 	slots := make(chan struct{}, j.parallel)
@@ -126,29 +153,39 @@ func (j *Jobs) solve(running *job, problems []Extracted, rejected []Rejected) ([
 		go func() {
 			defer wait.Done()
 			defer func() { <-slots }()
-			defer func() {
-				if recovered := recover(); recovered != nil {
-					log.Printf("bulk upload: working out answers panicked: %v", recovered)
-					outcomes[batch] = outcome{err: fmt.Errorf("working out the answers failed unexpectedly")}
-				}
-				running.addSolved(len(indexes))
-			}()
-
-			questions := make([]Question, len(indexes))
-			for i, index := range indexes {
-				questions[i] = problems[index].question(running.figures)
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), j.chunkTimeout)
-			defer cancel()
-			worked, err := j.extractor.Solve(ctx, questions)
-			if err != nil {
-				log.Printf("bulk upload: working out answers: %v", err)
-			}
-			outcomes[batch] = outcome{worked: worked, err: err}
+			outcomes[batch] = j.solveBatch(running, problems, indexes)
 		}()
 	}
 	wait.Wait()
+	return outcomes
+}
 
+// solveBatch asks the model about the problems at these indexes. A panic is turned into a failed outcome, so that
+// it cannot end the server from a background goroutine.
+func (j *Jobs) solveBatch(running *job, problems []Extracted, indexes []int) (result solveOutcome) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			log.Printf("bulk upload: working out answers panicked: %v", recovered)
+			result = solveOutcome{err: fmt.Errorf("working out the answers failed unexpectedly")}
+		}
+		running.addSolved(len(indexes))
+	}()
+
+	questions := make([]Question, len(indexes))
+	for i, index := range indexes {
+		questions[i] = problems[index].question(running.figures)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), j.chunkTimeout)
+	defer cancel()
+	worked, err := j.extractor.Solve(ctx, questions)
+	if err != nil {
+		log.Printf("bulk upload: working out answers: %v", err)
+	}
+	return solveOutcome{worked: worked, err: err}
+}
+
+// takeSolved puts the model's answers into the problems, and rejects the ones it could not answer or answered wrongly.
+func takeSolved(running *job, problems []Extracted, pending []int, outcomes []solveOutcome, dropped map[int]bool, rejected []Rejected) []Rejected {
 	for batch, result := range outcomes {
 		first := batch * solveBatchSize
 		for i, index := range pending[first:min(first+solveBatchSize, len(pending))] {
@@ -168,14 +205,7 @@ func (j *Jobs) solve(running *job, problems []Extracted, rejected []Rejected) ([
 			dropped[index] = true
 		}
 	}
-
-	kept := problems[:0:0]
-	for index, problem := range problems {
-		if !dropped[index] {
-			kept = append(kept, problem)
-		}
-	}
-	return kept, rejected
+	return rejected
 }
 
 func (r *job) setSolveTotal(total int) {

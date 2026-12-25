@@ -61,7 +61,7 @@ func TestFiguresNumberRunsOverPages(t *testing.T) {
 		picture(1, [4]float64{100, 100, 200, 200}),
 		picture(2, [4]float64{100, 400, 200, 500}),
 	})
-	got := []int{}
+	got := make([]int, 0, len(figures))
 	for _, figure := range figures {
 		got = append(got, figure.Page*10+figure.Number)
 	}
@@ -97,7 +97,7 @@ func TestDescribePlace(t *testing.T) {
 	}{
 		"top left":      {[4]float64{0, 800, 200, 950}, "at the top, on the left"},
 		"bottom right":  {[4]float64{400, 0, 600, 100}, "at the bottom, on the right"},
-		"middle centre": {[4]float64{250, 450, 350, 550}, "in the middle, in the centre"},
+		"middle center": {[4]float64{250, 450, 350, 550}, "in the middle, in the center"},
 		"across":        {[4]float64{0, 450, 600, 550}, "in the middle, across the page"},
 	} {
 		if got := describePlace(test.box, 0, 600, 0, 1000); got != test.want {
@@ -120,7 +120,7 @@ func TestParseLayoutFindsNestedElementsAndIgnoresLogs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	kinds := []string{}
+	kinds := make([]string, 0, len(elements))
 	for _, element := range elements {
 		kinds = append(kinds, element.Kind)
 	}
@@ -156,9 +156,9 @@ func TestCropFigureCutsTheBoxOutOfThePage(t *testing.T) {
 	if width := decoded.Bounds().Dx(); width < wantWidth-3 || width > wantWidth+3 {
 		t.Errorf("width = %d, want about %d", width, wantWidth)
 	}
-	centre := decoded.At(decoded.Bounds().Min.X+decoded.Bounds().Dx()/2, decoded.Bounds().Min.Y+decoded.Bounds().Dy()/2)
-	if r, g, _, _ := centre.RGBA(); r>>8 != 255 || g>>8 != 0 {
-		t.Errorf("the centre of the crop should be red, got %v", centre)
+	center := decoded.At(decoded.Bounds().Min.X+decoded.Bounds().Dx()/2, decoded.Bounds().Min.Y+decoded.Bounds().Dy()/2)
+	if r, g, _, _ := center.RGBA(); r>>8 != 255 || g>>8 != 0 {
+		t.Errorf("the center of the crop should be red, got %v", center)
 	}
 
 	if _, err := cropFigure(page, [4]float64{500, 500, 600, 600}); err == nil {
@@ -290,7 +290,7 @@ func TestJobGivesEachChunkItsFiguresAndSolvesWithThem(t *testing.T) {
 		}
 		return &Result{}, nil
 	}}
-	extractor.solve = func(questions []Question) ([]Worked, error) {
+	extractor.solve = func(_ []Question) ([]Worked, error) {
 		return []Worked{{Answers: []string{"7"}, Solution: "See [[figure 2]]."}}, nil
 	}
 	finder := fakeFinder{figures: []Figure{
@@ -511,7 +511,7 @@ func TestAPageIsScannedByHowMuchOfItIsOnePictureAndWhetherItHasText(t *testing.T
 		text    bool
 		want    bool
 	}{
-		"nearly the whole page, with recognised text":                    {picture(1, [4]float64{0, 20, 600, 790}), true, true},
+		"nearly the whole page, with recognized text":                    {picture(1, [4]float64{0, 20, 600, 790}), true, true},
 		"nearly the whole page, no text":                                 {picture(1, [4]float64{0, 20, 600, 790}), false, true},
 		"cropped scan, no text":                                          {picture(1, [4]float64{50, 100, 550, 700}), false, true},
 		"diagram covering 60% or more of a page that has text":           {picture(1, [4]float64{50, 100, 550, 700}), true, false},

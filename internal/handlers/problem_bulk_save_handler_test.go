@@ -658,7 +658,7 @@ func TestTheDuplicateCheckDoesNotSendThePicturesOfAProblem(t *testing.T) {
 // A panic in the middle of a save must not make the problems it never reached vanish from what the page shows.
 func TestAPanicWhileSavingReportsTheProblemsNotReached(t *testing.T) {
 	handler, jobID := readProblems(t, 2, &fakeDB{})
-	snapshot, err := handler.jobs.BeginSave(jobID, bulkUploadOwner(asEditor(httptest.NewRequest(http.MethodGet, "/", nil))))
+	_, err := handler.jobs.BeginSave(jobID, bulkUploadOwner(asEditor(httptest.NewRequest(http.MethodGet, "/", nil))))
 	if err != nil {
 		t.Fatalf("begin save: %v", err)
 	}
@@ -672,7 +672,7 @@ func TestAPanicWhileSavingReportsTheProblemsNotReached(t *testing.T) {
 
 	handler.runBulkSave(jobID, problems, nil, target)
 
-	snapshot, _ = handler.jobs.Get(jobID, bulkUploadOwner(asEditor(httptest.NewRequest(http.MethodGet, "/", nil))))
+	snapshot, _ := handler.jobs.Get(jobID, bulkUploadOwner(asEditor(httptest.NewRequest(http.MethodGet, "/", nil))))
 	outcome, ok := snapshot.SaveOutcome.(bulkUploadSaved)
 	if !ok || outcome.Saved != 0 || len(outcome.Failed) != 3 {
 		t.Fatalf("outcome = %+v, want the 3 problems reported as not saved", snapshot.SaveOutcome)

@@ -35,8 +35,8 @@ type scriptedExtractor struct {
 	answer    func(scope Scope) (*Result, error)
 
 	// solve answers the questions that no answer was found for; by default it answers every one with "A"
-	solve   func(questions []Question) ([]Worked, error)
-	solved  [][]Question
+	solve  func(questions []Question) ([]Worked, error)
+	solved [][]Question
 }
 
 func (e *scriptedExtractor) Solve(_ context.Context, questions []Question) ([]Worked, error) {
@@ -60,7 +60,7 @@ func (e *scriptedExtractor) Extract(_ context.Context, pdf []byte, _ Taxonomy, s
 	e.maxActive = max(e.maxActive, e.running)
 	e.scopes = append(e.scopes, scope)
 	dims, _ := api.PageDims(bytes.NewReader(pdf), pdfConfig())
-	var pages []int
+	pages := make([]int, 0, len(dims))
 	for _, dim := range dims {
 		pages = append(pages, int(dim.Width)-100)
 	}
@@ -119,7 +119,8 @@ func TestJobReadsEveryChunkAndMergesInPageOrder(t *testing.T) {
 	if snapshot.Info.FileName != "paper.pdf" || !slices.Equal(snapshot.Taxonomy.Topics, taxonomy.Topics) {
 		t.Errorf("info and taxonomy should be kept: %+v", snapshot)
 	}
-	var questions, pages []string
+	questions := make([]string, 0, len(snapshot.Problems))
+	pages := make([]string, 0, len(snapshot.Problems))
 	for _, problem := range snapshot.Problems {
 		questions = append(questions, string(problem.Problem.LangVersions[0].MetaData.Question))
 		pages = append(pages, problem.Pages)

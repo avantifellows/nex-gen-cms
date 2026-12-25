@@ -139,7 +139,7 @@ func extractorReturning(t *testing.T, r reply) (*BedrockExtractor, *sentRequest)
 func meta(extracted Extracted) models.ProbMetaData { return extracted.Problem.LangVersions[0].MetaData }
 
 func optionsOf(extracted Extracted) []string {
-	var options []string
+	options := make([]string, 0, len(meta(extracted).Options))
 	for _, option := range meta(extracted).Options {
 		options = append(options, string(option))
 	}
@@ -491,14 +491,14 @@ func TestExtractReadsAnAnswerInACodeFence(t *testing.T) {
 	}
 }
 
-// A cancelled or timed out request stops the call, so that the caller's deadline is the one that counts.
+// A canceled or timed out request stops the call, so that the caller's deadline is the one that counts.
 func TestExtractStopsWhenTheContextEnds(t *testing.T) {
 	extractor, _ := extractorReturning(t, answerWith(t))
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
 	if _, err := extractor.Extract(ctx, []byte("%PDF-"), testTaxonomy, Scope{}); !errors.Is(err, context.Canceled) {
-		t.Errorf("got %v, want a cancelled context", err)
+		t.Errorf("got %v, want a canceled context", err)
 	}
 }
 
@@ -752,7 +752,7 @@ func TestExtractReadsTheEntriesOfAnAnswerKey(t *testing.T) {
 	}
 }
 
-// An answer key prints the options of a problem as 1, 2, 3, 4 or as letters; the options are labelled by
+// An answer key prints the options of a problem as 1, 2, 3, 4 or as letters; the options are labeled by
 // position, so both mean the same option.
 func TestAnAnswerFoundLaterCanBeALetterOrAnOptionNumber(t *testing.T) {
 	pending := func() Extracted {
@@ -874,8 +874,8 @@ func TestEnforcedSchemasHaveNoArrayLimitsBedrockRefuses(t *testing.T) {
 	walk = func(path string, node any) {
 		switch value := node.(type) {
 		case map[string]any:
-			if min, ok := value["minItems"]; ok && min != 0 && min != 1 {
-				t.Errorf("%s: minItems %v is not accepted", path, min)
+			if minimum, ok := value["minItems"]; ok && minimum != 0 && minimum != 1 {
+				t.Errorf("%s: minItems %v is not accepted", path, minimum)
 			}
 			if _, ok := value["maxItems"]; ok {
 				t.Errorf("%s: maxItems is not accepted", path)

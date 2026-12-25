@@ -352,11 +352,11 @@ func withoutScannedPages(elements []layoutElement, sizes map[int][2]float64) ([]
 	}
 	var kept []layoutElement
 	for _, element := range elements {
-		if !(scannedPage[element.Page] && isPicture(element.Kind)) {
+		if !scannedPage[element.Page] || !isPicture(element.Kind) {
 			kept = append(kept, element)
 		}
 	}
-	var pages []int
+	pages := make([]int, 0, len(scannedPage))
 	for page := range scannedPage {
 		pages = append(pages, page)
 	}
@@ -479,35 +479,8 @@ func layoutElementOf(fields map[string]any) (layoutElement, bool) {
 // figuresOf turns the layout into figures. The pieces of a picture that touch each other are one figure, which is
 // how a diagram drawn as many shapes becomes a single picture, and pieces too small to be a figure are left out.
 func figuresOf(elements []layoutElement) []Figure {
-	byPage := map[int][]layoutElement{}
-	var pages []int
-	for _, element := range elements {
-		if _, seen := byPage[element.Page]; !seen {
-			pages = append(pages, element.Page)
-		}
-		byPage[element.Page] = append(byPage[element.Page], element)
-	}
-	sort.Ints(pages)
-
-	// a picture that sits at the same place on several pages is a watermark, a logo or a banner, not a figure
-	seenOn := map[[4]int]map[int]bool{}
-	mergedOn := map[int][][4]float64{}
-	for _, page := range pages {
-		var pieces [][4]float64
-		for _, element := range byPage[page] {
-			if isPicture(element.Kind) && element.Box[2]-element.Box[0] >= smallestFigure && element.Box[3]-element.Box[1] >= smallestFigure {
-				pieces = append(pieces, element.Box)
-			}
-		}
-		mergedOn[page] = mergeTouching(withoutTiling(pieces))
-		for _, box := range mergedOn[page] {
-			key := placeKey(box)
-			if seenOn[key] == nil {
-				seenOn[key] = map[int]bool{}
-			}
-			seenOn[key][page] = true
-		}
-	}
+	byPage, pages := groupByPage(elements)
+	mergedOn, seenOn := mergedPictures(pages, byPage)
 
 	var figures []Figure
 	for _, page := range pages {
@@ -525,6 +498,44 @@ func figuresOf(elements []layoutElement) []Figure {
 		}
 	}
 	return figures
+}
+
+// groupByPage lists the elements of each page, and the pages in order.
+func groupByPage(elements []layoutElement) (map[int][]layoutElement, []int) {
+	byPage := map[int][]layoutElement{}
+	var pages []int
+	for _, element := range elements {
+		if _, seen := byPage[element.Page]; !seen {
+			pages = append(pages, element.Page)
+		}
+		byPage[element.Page] = append(byPage[element.Page], element)
+	}
+	sort.Ints(pages)
+	return byPage, pages
+}
+
+// mergedPictures joins the touching pictures of each page, and notes on which pages each place holds one, since a
+// picture at the same place on several pages is a watermark, a logo or a banner, not a figure.
+func mergedPictures(pages []int, byPage map[int][]layoutElement) (mergedOn map[int][][4]float64, seenOn map[[4]int]map[int]bool) {
+	seenOn = map[[4]int]map[int]bool{}
+	mergedOn = map[int][][4]float64{}
+	for _, page := range pages {
+		var pieces [][4]float64
+		for _, element := range byPage[page] {
+			if isPicture(element.Kind) && element.Box[2]-element.Box[0] >= smallestFigure && element.Box[3]-element.Box[1] >= smallestFigure {
+				pieces = append(pieces, element.Box)
+			}
+		}
+		mergedOn[page] = mergeTouching(withoutTiling(pieces))
+		for _, box := range mergedOn[page] {
+			key := placeKey(box)
+			if seenOn[key] == nil {
+				seenOn[key] = map[int]bool{}
+			}
+			seenOn[key][page] = true
+		}
+	}
+	return mergedOn, seenOn
 }
 
 // withoutTiling leaves out the pieces of a watermark that is tiled over the page: many pictures of the same height that
@@ -649,22 +660,7 @@ func textAround(ordered []layoutElement, box [4]float64) (before, after string) 
 	inside := func(element layoutElement) bool {
 		return element.Box[0] >= box[0]-1 && element.Box[2] <= box[2]+1 && element.Box[1] >= box[1]-1 && element.Box[3] <= box[3]+1
 	}
-	position := -1
-	for index, element := range ordered {
-		if isPicture(element.Kind) && element.Box == box {
-			position = index
-			break
-		}
-	}
-	if position < 0 {
-		// a merged figure: the first element that lies inside it
-		for index, element := range ordered {
-			if inside(element) {
-				position = index
-				break
-			}
-		}
-	}
+	position := positionOf(ordered, box, inside)
 	if position < 0 {
 		return "", ""
 	}
@@ -681,6 +677,22 @@ func textAround(ordered []layoutElement, box [4]float64) (before, after string) 
 		}
 	}
 	return before, after
+}
+
+// positionOf is where a figure is in reading order: its own picture, or for a merged figure the first element that
+// lies inside it. It is -1 when there is none.
+func positionOf(ordered []layoutElement, box [4]float64, inside func(layoutElement) bool) int {
+	for index, element := range ordered {
+		if isPicture(element.Kind) && element.Box == box {
+			return index
+		}
+	}
+	for index, element := range ordered {
+		if inside(element) {
+			return index
+		}
+	}
+	return -1
 }
 
 // proseOf is the text of an element that is a line or a paragraph of text.
@@ -733,7 +745,7 @@ func describePlace(box [4]float64, left, right, bottom, top float64) string {
 	case centreX > 0.6:
 		return vertical + ", on the right"
 	}
-	return vertical + ", in the centre"
+	return vertical + ", in the center"
 }
 
 // cropFigure cuts a figure out of its page, with a little room around it.

@@ -73,40 +73,19 @@ func (h *ProblemsHandler) SaveBulkUploadProblems(responseWriter http.ResponseWri
 			"Reading PDFs is not set up on this server: it has no AWS credentials for Amazon Bedrock.")
 		return
 	}
-	if err := request.ParseForm(); err != nil {
-		writeBulkUploadError(responseWriter, http.StatusBadRequest, "The request could not be read. Try again.")
+	target, ok := readSaveTarget(responseWriter, request)
+	if !ok {
 		return
 	}
-
-	chapterID, err := utils.StringToIntType[int16](request.Form.Get(QueryParamChapterID))
-	if err != nil || chapterID <= 0 {
-		writeBulkUploadError(responseWriter, http.StatusBadRequest, "The chapter is missing. Go back and start again.")
-		return
-	}
-	curriculumID, gradeID, subjectID := getCurriculumGradeSubjectIds(request.Form)
-	if curriculumID == 0 || gradeID == 0 || subjectID == 0 {
-		writeBulkUploadError(responseWriter, http.StatusUnprocessableEntity,
-			"Select a curriculum, grade and subject at the top of the screen first.")
-		return
-	}
-
 	jobID := request.URL.Query().Get("job")
-	snapshot, err := h.jobs.BeginSave(jobID, bulkUploadOwner(request))
-	switch {
-	case errors.Is(err, extraction.ErrJobGone):
-		writeBulkUploadError(responseWriter, http.StatusNotFound, "This upload is no longer available. Upload the PDF again.")
-		return
-	case errors.Is(err, extraction.ErrSaving):
-		writeBulkUploadError(responseWriter, http.StatusConflict, "These problems are being saved already. Wait a moment.")
-		return
-	case err != nil:
-		writeBulkUploadError(responseWriter, http.StatusConflict, "The PDF has not been read yet.")
+	snapshot, ok := h.beginSave(responseWriter, request, jobID)
+	if !ok {
 		return
 	}
 
 	// the topics were chosen for the curriculum of the upload, so another curriculum, grade or subject would save
 	// them under the wrong one
-	if info := snapshot.Info; info.Curriculum != int(curriculumID) || info.Grade != int(gradeID) || info.Subject != int(subjectID) {
+	if info := snapshot.Info; info.Curriculum != int(target.CurriculumID) || info.Grade != int(target.GradeID) || info.Subject != int(target.SubjectID) {
 		h.jobs.EndSave(jobID, nil)
 		writeBulkUploadError(responseWriter, http.StatusConflict,
 			"The curriculum, grade or subject was changed after the PDF was uploaded. Choose the ones you uploaded it under, or upload the PDF again.")
@@ -120,10 +99,46 @@ func (h *ProblemsHandler) SaveBulkUploadProblems(responseWriter http.ResponseWri
 			chosen[index+1] = subtype
 		}
 	}
-	target := bulkSaveTarget{ChapterID: chapterID, CurriculumID: curriculumID, GradeID: gradeID, SubjectID: subjectID}
 	go h.runBulkSave(jobID, snapshot.Problems, chosen, target)
 
 	views.ExecuteTemplate(bulkUploadSaveProgressTemplate, responseWriter, bulkUploadSaveProgress{ID: jobID}, nil)
+}
+
+// readSaveTarget reads the chapter, curriculum, grade and subject of a save request, and answers the request with the
+// reason when one is missing.
+func readSaveTarget(responseWriter http.ResponseWriter, request *http.Request) (bulkSaveTarget, bool) {
+	if err := request.ParseForm(); err != nil {
+		writeBulkUploadError(responseWriter, http.StatusBadRequest, "The request could not be read. Try again.")
+		return bulkSaveTarget{}, false
+	}
+	chapterID, err := utils.StringToIntType[int16](request.Form.Get(QueryParamChapterID))
+	if err != nil || chapterID <= 0 {
+		writeBulkUploadError(responseWriter, http.StatusBadRequest, "The chapter is missing. Go back and start again.")
+		return bulkSaveTarget{}, false
+	}
+	curriculumID, gradeID, subjectID := getCurriculumGradeSubjectIds(request.Form)
+	if curriculumID == 0 || gradeID == 0 || subjectID == 0 {
+		writeBulkUploadError(responseWriter, http.StatusUnprocessableEntity,
+			"Select a curriculum, grade and subject at the top of the screen first.")
+		return bulkSaveTarget{}, false
+	}
+	return bulkSaveTarget{ChapterID: chapterID, CurriculumID: curriculumID, GradeID: gradeID, SubjectID: subjectID}, true
+}
+
+// beginSave claims the job for saving, and answers the request with the reason when it cannot be claimed.
+func (h *ProblemsHandler) beginSave(responseWriter http.ResponseWriter, request *http.Request, jobID string) (*extraction.Snapshot, bool) {
+	snapshot, err := h.jobs.BeginSave(jobID, bulkUploadOwner(request))
+	switch {
+	case errors.Is(err, extraction.ErrJobGone):
+		writeBulkUploadError(responseWriter, http.StatusNotFound, "This upload is no longer available. Upload the PDF again.")
+	case errors.Is(err, extraction.ErrSaving):
+		writeBulkUploadError(responseWriter, http.StatusConflict, "These problems are being saved already. Wait a moment.")
+	case err != nil:
+		writeBulkUploadError(responseWriter, http.StatusConflict, "The PDF has not been read yet.")
+	default:
+		return snapshot, true
+	}
+	return nil, false
 }
 
 // bulkSaveTarget is where the problems are saved: the chapter, and the curriculum, grade and subject of the screen.
@@ -225,9 +240,9 @@ func (h *ProblemsHandler) runBulkSave(jobID string, problems []extraction.Extrac
 		}
 	}
 
-	for start, end := 0, 0; start < len(payloads); start = end {
+	for start := 0; start < len(payloads); {
 		h.jobs.SaveProgress(jobID, "saving", start, len(payloads))
-		end = batchEnd(payloads, start)
+		end := batchEnd(payloads, start)
 		failed := h.saveBatch(payloads[start:end])
 		for offset := range payloads[start:end] {
 			accounted[numbers[start+offset]-1] = true
@@ -237,6 +252,7 @@ func (h *ProblemsHandler) runBulkSave(jobID string, problems []extraction.Extrac
 				saved.Saved++
 			}
 		}
+		start = end
 	}
 	slices.SortFunc(saved.Failed, func(a, b bulkUploadSkipped) int { return a.Number - b.Number })
 }

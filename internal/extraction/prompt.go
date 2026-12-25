@@ -282,7 +282,6 @@ For each question, work out the answer. Write your working in "solution" first, 
 
 Write mathematical and chemical notation as LaTeX between \( and \), for example \( x^2 + 3x \), also in the solution. Never use dollar signs around formulas. Write plain text otherwise, never HTML or Markdown. Write in English.`
 
-
 // solveSchema is the structure of the answers to a batch of questions.
 func solveSchema() map[string]any {
 	text := map[string]any{"type": "string"}

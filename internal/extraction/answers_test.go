@@ -62,7 +62,7 @@ func TestApplyKeyPairsRepeatedNumbersInOrder(t *testing.T) {
 
 	got, _ := applyKey(problems, nil, key, testTaxonomy, false)
 
-	var answers []string
+	answers := make([]string, 0, len(got))
 	for _, problem := range got {
 		answers = append(answers, answersOf(problem)...)
 	}
@@ -220,7 +220,7 @@ func TestJobReportsProblemsTheModelCouldNotAnswer(t *testing.T) {
 		answer: func(Scope) (*Result, error) {
 			return &Result{Problems: []Extracted{problemRead(t, "1"), problemRead(t, "2"), problemRead(t, "3")}}, nil
 		},
-		solve: func(questions []Question) ([]Worked, error) {
+		solve: func(_ []Question) ([]Worked, error) {
 			return []Worked{{Answers: []string{"B"}}, {}, {Answers: []string{"Z"}}}, nil
 		},
 	}
@@ -360,7 +360,7 @@ func TestApplyKeyMatchesAnswersOnlyAndSolutionsOnlyKeys(t *testing.T) {
 
 	got, _ := applyKey(problems, nil, keyOfTwoSections(), testTaxonomy, false)
 
-	var answers []string
+	answers := make([]string, 0, len(got))
 	for _, problem := range got {
 		answers = append(answers, answersOf(problem)...)
 	}
